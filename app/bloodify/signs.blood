@@ -1,0 +1,88 @@
+/// The few signs we draw ourselves: the heart, play and pause. Each is made for exactly the pixels it takes on the screen, with
+/// edges that look smooth: the window blends as light does, where half covered is not half as bright to the eye.
+namespace bloodify
+
+/// The heart's outline, once around, within -1 to 1, y upwards.
+priv fn heart_line() -> Vec<(f32, f32)> {
+    [{
+        let t = k.to_f32() / 90.0 * 6.2831853
+        let s = t.sin()
+        ((16.0 * s * s * s) / 18.4, (13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos() + 2.2) / 17.6)
+    } for k in 0u64..90]
+}
+
+/// The distance to the outline; below 0 is inside.
+priv fn heart_at(line: Vec<(f32, f32)>, x: f32, y: f32) -> f32 {
+    let near: f32 = 99.0
+    let inside = false
+    for k in 0..line.len() {
+        let (ax, ay) = line[k]
+        let (bx, by) = line[if k + 1 < line.len() { k + 1 } else { 0 }]
+        let (dx, dy) = (bx - ax, by - ay)
+        let t = std.f32.clamp(((x - ax) * dx + (y - ay) * dy) / std.f32.max(dx * dx + dy * dy, 0.000001), 0.0, 1.0)
+        let (ex, ey) = (x - ax - dx * t, y - ay - dy * t)
+        near = std.f32.min(near, ex * ex + ey * ey)
+        if (ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax { inside = !inside }
+    }
+    std.f32.sqrt(near) * (if inside { 0.0 - 1.0 } else { 1.0 })
+}
+
+priv fn play_at(x0: f32, y: f32) -> f32 {
+    // Its middle of mass is the middle: a third from the straight side, two thirds to the point.
+    let x = x0 + 0.02
+    let round: f32 = 0.10
+    let left = 0.0 - x - 0.50 + round
+    let slant = x * 0.5 + y.abs() * 0.8660254 - 0.50 + round
+    if left > 0.0 && slant > 0.0 {
+        // Beyond a corner on the left.
+        let cy = (0.50 - round - (0.0 - 0.50 + round) * 0.5) / 0.8660254
+        let (a, b) = (x + 0.50 - round, y.abs() - cy)
+        if b > 0.0 { return std.f32.sqrt(a * a + b * b) - round }
+    }
+    let tip = 2.0 * (0.50 - round)
+    if x > tip && y.abs() < (x - tip) * 1.7320508 { return std.f32.sqrt((x - tip) * (x - tip) + y * y) - round }
+    std.f32.max(left, slant) - round
+}
+
+priv fn pause_at(x: f32, y: f32) -> f32 {
+    let (a, b) = ((x.abs() - 0.36).abs() - 0.11, y.abs() - 0.62)
+    let (p, q) = (std.f32.max(a, 0.0), std.f32.max(b, 0.0))
+    std.f32.sqrt(p * p + q * q) + std.f32.min(std.f32.max(a, b), 0.0) - 0.09
+}
+
+/// `sign:NAME:COLOUR:1` on something dark, `:0` on something light; `side` pixels wide and high.
+pub fn draw_sign(url: str, side: u32) -> Vec<u8> {
+    let p = url.split(":")
+    let rgb = (std.num.parse_u64(p[2]) ?? 0xffffff).to_u32()
+    let dark = p[3] == "1"
+    let n = side.to_u64()
+    let out: Vec<u8> = Vec.with_capacity(n * n * 4)
+    let one = 2.0 / n.to_f32()
+    let line = heart_line()
+    // A line of a pixel and a half at least.
+    let thick = std.f32.max(0.17, 1.5 * one)
+    for j in 0..n { for i in 0..n {
+        let cover: f32 = 0.0
+        for k in 0u64..64 {
+            let x = (i.to_f32() + ((k % 8).to_f32() + 0.5) / 8.0) * one - 1.0
+            let y = 1.0 - (j.to_f32() + ((k / 8).to_f32() + 0.5) / 8.0) * one
+            let d = match p[1] {
+                "play" => play_at(x, y), "pause" => pause_at(x, y),
+                "hollow" => {
+                    // A little fatter than the outline and round at its point.
+                    let h = heart_at(line, x, y) - 0.03
+                    std.f32.max(h, 0.0 - h - thick)
+                }
+                _ => heart_at(line, x, y) - 0.03,
+            }
+            if d < 0.0 { cover += 1.0 / 64.0 }
+        }
+        // As much light as the eye takes for that part of the way between the two colours.
+        let a = if dark { std.f32.pow(cover, 1.9) } else { 1.0 - std.f32.pow(1.0 - cover, 1.9) }
+        out.push(((rgb >> 16) & 255).to_u8())
+        out.push(((rgb >> 8) & 255).to_u8())
+        out.push((rgb & 255).to_u8())
+        out.push(std.f32.round(std.f32.clamp(a, 0.0, 1.0) * 255.0).to_u8())
+    } }
+    out
+}
