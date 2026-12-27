@@ -14,6 +14,14 @@ It is written in [Blood](https://blood-lang.org), including the Spotify connecti
 - macOS 15 or later. It has only been tried on macOS 27.
 - Spotify Premium for Spotify's songs. Songs on your Mac play without an account.
 
+### Some accounts cannot play
+
+Spotify is closing the way Bloodify gets songs, account by account. Every player built on librespot has [the same problem](https://github.com/librespot-org/librespot/issues/1649). On an account it has reached, you can sign in and see your library, but Spotify's songs don't play, even with Premium. In 0.1.0 it looks like a song that never stops loading.
+
+It isn't a ban, and Spotify's own apps keep working. Songs on your Mac still play in Bloodify too. I know of no way to tell before you try.
+
+Version 0.2 will say so clearly, and is planned to offer playing through [Spotify Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own small player, instead.
+
 ## Install
 
 1. Download [`Bloodify-0.1.0-arm64.dmg`](https://github.com/awesamarth/bloodify/releases/latest), open it and drag Bloodify to Applications. (There is a zip too.)
