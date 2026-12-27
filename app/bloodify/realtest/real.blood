@@ -1,4 +1,4 @@
-/// `bloodify.real.main HOME [rest | lyrics | asking | sticking | lining LOOK | first | sizing | sorting | fields | art [again] | seek | resize | roll | soak MINUTES [plain] | again MS]`, with FAKE_PORT and FAKE_KEY of the pretended Spotify (`run.sh` sees to that).
+/// `bloodify.real.main HOME [rest | lyrics | asking | sticking | lining LOOK | tug PAGE SCREEN | stall SECONDS [again] | first | sizing | sorting | fields | art [again] | seek | resize | roll | soak MINUTES [plain] | again MS]`, with FAKE_PORT and FAKE_KEY of the pretended Spotify (`run.sh` sees to that).
 namespace bloodify.real
 
 pub shareable extern service Hand {
@@ -19,6 +19,9 @@ pub shareable extern service Hand {
     fn sizes(mut out: [f64]) = "brt_sizes"
     fn pull(x: f64, y: f64, dx: f64, dy: f64) = "brt_pull"
     fn pulling() -> i32 = "brt_pulling"
+    fn tug(seconds: f64, dx: f64, dy: f64) = "brt_tug"
+    fn tugged(mut out: [f64]) = "brt_tugged"
+    fn place(which: i32, w: f64, h: f64) = "brt_place"
     fn other_screen() -> f64 = "brt_other_screen"
     fn red_place(mut x: f64, mut y: f64) = "brt_red_place"
     fn zoom() = "brt_zoom"
@@ -44,6 +47,7 @@ struct Run {
     due: u64 = 3500
     bad: u64 = 0
     note: str = ""
+    sees: str = ""
     at: u64 = 0
     was: Vec<str> = []
     /// A jump in the song that is watched: where it goes, whether it got there, whether it ever went back.
@@ -914,6 +918,196 @@ priv fn Run.lining(mut r: Run, ms: u64, s: bloodify.State) -> bool needs { Hand,
     true
 }
 
+/// A song is played while something of Spotify's fails, as FAKE_.. says. Tells whenever what the person sees changes, and
+/// when. With `then` it is played again, or another one, later.
+priv fn Run.stall(mut r: Run, ms: u64, s: bloodify.State) -> bool needs { Hand, std.sys.Stdio } {
+    if Hand.ready() == 0 { return true }
+    let sees = "${if s.play.loading { "loading" } else if s.play.on { "playing" } else { "stopped" }}: ${if s.song_now() is .Some(x) { x.name.clone() } else { "-" }}${if s.play.at_ms > 0 && s.play.on { ", it runs" } else { "" }}${if s.play.trouble.is_empty() { "" } else { " | ${s.play.trouble}" }}${if s.toasts.is_empty() { "" } else { " | toast: ${s.toasts[s.toasts.len() - 1].text}" }}${if s.who is .In { .. } { "" } else { " | not signed in yet" }}"
+    if r.step > 0 && sees != r.note {
+        r.note = sees.clone()
+        std.sys.Stdio.eprintln("  ${((ms - r.want.to_u64()).to_f64() / 1000.0).to_f32()} s  $sees")
+    }
+    if ms < r.due { return true }
+    match r.step {
+        0 => {
+            r.want = ms.to_f64()
+            r.note = ""
+            click(100.0, line_of(s, named(s, "Big")))
+            r.due = ms + 5000
+        }
+        1 => {
+            std.sys.Stdio.eprintln("  pressed play")
+            r.want = ms.to_f64()
+            click(600.0, row_y(s, 1))
+            Hand.mouse(1, 600.0, row_y(s, 1), 2, 0)
+            Hand.mouse(2, 600.0, row_y(s, 1), 2, 0)
+            r.due = ms + r.goal * 1000
+        }
+        2 => {
+            if r.from == 0.0 { return false }
+            std.sys.Stdio.eprintln("  pressed play on another")
+            r.want = ms.to_f64()
+            click(600.0, row_y(s, 4))
+            Hand.mouse(1, 600.0, row_y(s, 4), 2, 0)
+            Hand.mouse(2, 600.0, row_y(s, 4), 2, 0)
+            r.due = ms + 20_000
+        }
+        _ => return false
+    }
+    r.step += 1
+    true
+}
+
+/// Spotify's download is one on this machine, its other servers are the pretended ones, and Soloist stays where it is.
+priv layer Beside(spotify: u64, build: str): librespot.Web needs { librespot.Web } {
+    fn start(r: librespot.Request) -> u64 {
+        if r.url == soloist.DOWNLOAD { return librespot.Web.start(librespot.Request { url: build.clone(), method: r.method.clone(), timeout_ms: r.timeout_ms, gentle: r.gentle }) }
+        provide { librespot.Web.Local(spotify) } { librespot.Web.start(r) }
+    }
+    fn talk(url: str) -> u64 { if url.starts_with("ws://") { librespot.Web.talk(url) } else { provide { librespot.Web.Local(spotify) } { librespot.Web.talk(url) } } }
+    ..
+}
+
+/// An account whose keys are refused sets up Spotify's player and plays through it.
+priv fn Run.solo(mut r: Run, ms: u64, s: bloodify.State) -> bool needs { Hand, std.sys.Stdio } {
+    if Hand.ready() == 0 { return true }
+    let step = if s.solo.open { "step ${s.solo_step()}" } else { "no step" }
+    let sees = "$step | ${if s.play.loading { "loading" } else if s.play.on { "playing" } else { "stopped" }}: ${if s.song_now() is .Some(x) { x.name.clone() } else { "-" }}${if s.play.at_ms > 0 { ", at ${s.play.at_ms / 5000 * 5} s" } else { "" }} | ${s.solo.state is .Ready} on ${s.solo.on} now ${s.solo.now} hears ${s.solo.settled}${if s.halt is .Some(h) { " | halt ${h.refused} ${h.why}" } else { "" }}${if s.play.trouble.is_empty() { "" } else { " | ${s.play.trouble}" }}${if s.solo.bad.is_empty() { "" } else { " | ${s.solo.bad}" }}"
+    if sees != r.sees {
+        r.sees = sees.clone()
+        std.sys.Stdio.eprintln("  ${(ms.to_f64() / 1000.0).to_f32()} s  $sees")
+    }
+    if ms < r.due { return true }
+    r.due = ms + 1200
+    r.step += 1
+    // The panel's box, and its button.
+    let (w, h) = (500.0f32, 366.0f32)
+    let (bx, by) = (((s.w - w) * 0.5 + 80.0).to_f64(), ((s.h - h) * 0.42 + h - 44.0).to_f64())
+    match r.step {
+        1 => {
+            click(100.0, line_of(s, named(s, "Big")))
+            r.due = ms + 4000
+        }
+        2 => {
+            click(600.0, row_y(s, 1))
+            Hand.mouse(1, 600.0, row_y(s, 1), 2, 0)
+            Hand.mouse(2, 600.0, row_y(s, 1), 2, 0)
+            r.due = ms + 6000
+        }
+        3 => {
+            r.says("refused, and it says so", s.halt is .Some(h) && h.refused == .Account, "")
+            // Its first button.
+            click((s.w * 0.5 - 160.0).to_f64(), (s.h - 88.0 - 20.0 - 18.0 - 20.0 - 14.0 - 18.0).to_f64())
+        }
+        4 => {
+            r.says("its button opens the first step", s.solo.open && s.solo_step() == .What, step)
+            click(bx, by)
+            r.due = ms + 2500
+        }
+        5 => {
+            r.says("it wants a key", s.solo_step() == .Key, step)
+            click(bx + 60.0, by - 128.0)
+            for c in ["n", "o", "x"] { Hand.key(c, 0, 0) }
+            Hand.key(" ", 49, 0)
+            for c in ["k", "e", "y"] { Hand.key(c, 0, 0) }
+        }
+        6 => {
+            r.says("letters go into the field", s.solo.text == "nox key", "'${s.solo.text}'")
+            click(bx, by)
+        }
+        7 => {
+            r.says("what is no key is told at once", s.solo_step() == .Key && !s.solo.bad.is_empty(), "$step ${s.solo.bad}")
+            click(bx + 60.0, by - 128.0)
+            for c in ["s", "e", "c", "r", "e", "t"] { Hand.key(c, 0, 0) }
+        }
+        8 => {
+            click(bx, by)
+            r.due = ms + 14_000
+        }
+        9 => {
+            r.says("after the download it wants to be chosen", s.solo_step() == .Pair, step)
+            Hand.elsewhere()
+            r.due = ms + 5000
+        }
+        10 => {
+            r.says("chosen, it asks for the permission", s.solo_step() == .Hear, step)
+            // Not now.
+            click(bx + 88.0, by)
+            r.due = ms + 4000
+        }
+        11 => {
+            r.says("the song that was wanted plays", s.solo_step() == .Done && s.play.on && !s.play.loading && s.solo.now, step)
+            click(bx, by)
+            r.due = ms + 14_000
+        }
+        12 => {
+            r.says("the next one follows", s.play.on && !s.solo.open && s.song_now() is .Some(x) && x.name == "Many 2", "")
+            Hand.key(" ", 49, 0)
+        }
+        13 => {
+            r.says("Space pauses", !s.play.on, "")
+            Hand.key(" ", 49, 0)
+        }
+        14 => {
+            r.says("and plays on", s.play.on && !s.play.loading, "")
+            click(600.0, row_y(s, 4))
+            Hand.mouse(1, 600.0, row_y(s, 4), 2, 0)
+            Hand.mouse(2, 600.0, row_y(s, 4), 2, 0)
+            r.due = ms + 2000
+        }
+        15 => r.says("another song plays at once", s.play.on && !s.play.loading && s.song_now() is .Some(x) && x.name == "Many 4", "")
+        16 => {
+            // The one before had been handed over already; it must not come between.
+            r.due = ms + 15_000
+        }
+        17 => r.says("and the right one comes after it", s.play.on && s.song_now() is .Some(x) && x.name == "Many 5", "")
+        _ => return false
+    }
+    true
+}
+
+/// How smoothly the window follows its edge, on one of four pages: home, list, lyrics or stage. `goal` is the screen.
+priv fn Run.tug(mut r: Run, ms: u64, s: bloodify.State) -> bool needs { Hand, std.sys.Stdio } {
+    if Hand.ready() == 0 { return true }
+    if ms < r.due { return true }
+    r.due = ms + 1500
+    r.step += 1
+    let page = r.note.clone()
+    match r.step {
+        1 => {
+            Hand.place(r.goal.to_i32(), 1400.0, 900.0)
+            if page != "home" { click(100.0, line_of(s, named(s, "Big"))) }
+            r.due = ms + 4000
+        }
+        2 => if page == "lyrics" || page == "stage" {
+            click(600.0, row_y(s, 1))
+            Hand.mouse(1, 600.0, row_y(s, 1), 2, 0)
+            Hand.mouse(2, 600.0, row_y(s, 1), 2, 0)
+            r.due = ms + 3000
+        }
+        3 => if page == "lyrics" { Hand.key("l", 37, 0) } else if page == "stage" { Hand.key("v", 9, 0) }
+        4 => {
+            r.due = ms + 5200
+            if r.goal == 0 { Hand.tug(4.0, 420.0, 220.0) } else { Hand.tug(4.0, -400.0, -220.0) }
+        }
+        5 => {
+            let x: [f64; 4] = [0.0; 4]
+            std.sys.Stdio.eprintln("$page, ${if s.right is .Lyrics { "lyrics open" } else if s.stage { "visual" } else { s.place.key() }}")
+            Hand.tugged(mut x)
+            r.says("the window followed its edge", x[0] > 100.0 && x[2] < 16.0, "half ${x[1].to_f32()}, 95 of 100 ${x[2].to_f32()}, longest ${x[3].to_f32()} ms")
+            r.due = ms + 3000
+        }
+        6 => {
+            let fits: [f64; 10] = [0.0; 10]
+            Hand.sizes(mut fits)
+            r.says("and the page is as large as the window", std.f64.abs(s.w.to_f64() * s.zoom.to_f64() - fits[5]) < 1.0 && std.f64.abs(s.h.to_f64() * s.zoom.to_f64() - fits[6]) < 1.0, "${s.w}x${s.h} in ${fits[5]}x${fits[6]}")
+            std.sys.Stdio.eprintln("      three seconds later ${Hand.memory().to_u64()} MB")
+        }
+        _ => return false
+    }
+    true
+}
+
 /// The search field on top of every page: a click, letters, the page back, the way back into the results.
 priv fn Run.asking(mut r: Run, ms: u64, s: bloodify.State) -> bool needs { Hand, std.sys.Stdio } {
     if Hand.ready() == 0 { return true }
@@ -1044,13 +1238,16 @@ priv fn Run.soak(mut r: Run, ms: u64, s: bloodify.State) -> bool needs { Hand, s
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, bloodify.MacAny, bloodify.MacWindow, visuals.metal.Mtl, std.tasks.PoolTasks, sound.Mac, librespot.MacCalls, librespot.Web.Mac, Hand } {
+    provide { std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, bloodify.MacAny, bloodify.MacWindow, visuals.metal.Mtl, std.tasks.PoolTasks, sound.Mac, librespot.MacCalls, librespot.Web.Mac, soloist.Mac, Hand } {
         let a = std.os.args()
         if a.is_empty() { return 2 }
         let port = std.num.parse_u64(std.sys.Env.var("FAKE_PORT") ?? "") ?? 0
         let rest = a.len() > 1 && a[1] == "rest"
         let seek = a.len() > 1 && a[1] == "seek"
         let lyrics = a.len() > 1 && a[1] == "lyrics"
+        let solo = a.len() > 2 && a[1] == "solo"
+        let stall = a.len() > 2 && a[1] == "stall"
+        let tug = a.len() > 3 && a[1] == "tug"
         let lining = a.len() > 2 && a[1] == "lining"
         let sticking = a.len() > 1 && a[1] == "sticking"
         let asking = a.len() > 1 && a[1] == "asking"
@@ -1064,12 +1261,12 @@ pub fn main() -> u8 {
         let roll = a.len() > 1 && a[1] == "roll"
         let soak = a.len() > 2 && a[1] == "soak"
         let again = a.len() > 2 && a[1] == "again"
-        let mode = bloodify.Mode { beat: if rest { 700 } else { 16 }, from_ms: if rest { 9000 } else if lining { 14_000 } else { 0 }, w: if lining { 1470.0 } else if soak || roll { 1662.0 } else if rest { 2560.0 } else { 1280.0 }, h: if lining { 860.0 } else if soak || roll { 961.0 } else if rest { 1300.0 } else { 820.0 }, shot: if rest { std.sys.Env.var("SHOT") ?? "" } else { "" }, lag: if seek { 300 } else { 0 }, quiet: true, window: true, home: a[0].clone(), until_ms: if soak { (std.num.parse_u64(a[2]) ?? 5) * 60_000 } else if rest { 39_000 } else if lining { 22_000 } else { 100_000 }, config: librespot.Config { access_point_key: std.sys.Env.var("FAKE_KEY") ?? "" } }
-        let r = std.sync.Mutex.new(Run { note: if lining { a[2].clone() } else if soak && a.len() > 3 { a[3].clone() } else if rest { std.sys.Env.var("LAYERS") ?? "/dev/null" } else { "" }, due: if a.len() > 3 { std.num.parse_u64(a[3]) ?? 3500 } else { 3500 }, goal: if again || fields && a.len() > 2 { std.num.parse_u64(a[2]) ?? 0 } else { 0 } })
+        let mode = bloodify.Mode { beat: if rest { 700 } else { 16 }, from_ms: if rest { 9000 } else if lining { 14_000 } else { 0 }, w: if lining { 1470.0 } else if soak || roll { 1662.0 } else if rest { 2560.0 } else { 1280.0 }, h: if lining { 860.0 } else if soak || roll { 961.0 } else if rest { 1300.0 } else { 820.0 }, shot: if rest { std.sys.Env.var("SHOT") ?? "" } else { "" }, lag: if seek { 300 } else { 0 }, quiet: true, window: true, home: a[0].clone(), until_ms: if stall || solo { 400_000 } else if soak { (std.num.parse_u64(a[2]) ?? 5) * 60_000 } else if rest { 39_000 } else if lining { 22_000 } else { 100_000 }, config: librespot.Config { access_point_key: std.sys.Env.var("FAKE_KEY") ?? "" } }
+        let r = std.sync.Mutex.new(Run { note: if tug || lining { a[2].clone() } else if soak && a.len() > 3 { a[3].clone() } else if rest { std.sys.Env.var("LAYERS") ?? "/dev/null" } else { "" }, from: if stall && a.len() > 3 { 1.0 } else { 0.0 }, due: if !tug && !stall && !solo && a.len() > 3 { std.num.parse_u64(a[3]) ?? 3500 } else { 3500 }, goal: if stall { std.num.parse_u64(a[2]) ?? 60 } else if tug { std.num.parse_u64(a[3]) ?? 0 } else if again || fields && a.len() > 2 { std.num.parse_u64(a[2]) ?? 0 } else { 0 } })
         defer { let _ = std.sync.Mutex.into_inner(move r) }
-        provide { librespot.Web.Local(port), librespot.Disk.Mac("${a[0]}/cache/songs", bloodify.KEEP_SONGS), bloodify.VaultFile("${a[0]}/vault"), librespot.Journal.Stderr(again) } {
-            Hand.beat(if rest || roll { 700 } else { 16 })
-            let _ = bloodify.run_app(mode, { ms, s => r.with { mut x => if seek { x.seek(ms, s) } else if lyrics { x.lyrics(ms, s) } else if lining { x.lining(ms, s) } else if sticking { x.sticking(ms, s) } else if asking { x.asking(ms, s) } else if sizing { x.sizing(ms, s) } else if first { x.first(ms, s) } else if sorting { x.sorting(ms, s) } else if fields { x.fields(ms, s) } else if art { x.art(ms, s, again_art) } else if resize { x.resize(ms, s) } else if roll { x.roll(ms, s) } else if soak { x.soak(ms, s) } else if rest { x.rest(ms, s) } else if again { x.again(ms, s) } else { x.go(ms, s) } } })
+        provide { Beside(port, if solo { a[2].clone() } else { "" }), librespot.Disk.Mac("${a[0]}/cache/songs", bloodify.KEEP_SONGS), bloodify.VaultFile("${a[0]}/vault"), librespot.Journal.Stderr(again) } {
+            Hand.beat(if rest || roll || tug { 700 } else { 16 })
+            let _ = bloodify.run_app(mode, { ms, s => r.with { mut x => if seek { x.seek(ms, s) } else if lyrics { x.lyrics(ms, s) } else if stall { x.stall(ms, s) } else if solo { x.solo(ms, s) } else if tug { x.tug(ms, s) } else if lining { x.lining(ms, s) } else if sticking { x.sticking(ms, s) } else if asking { x.asking(ms, s) } else if sizing { x.sizing(ms, s) } else if first { x.first(ms, s) } else if sorting { x.sorting(ms, s) } else if fields { x.fields(ms, s) } else if art { x.art(ms, s, again_art) } else if resize { x.resize(ms, s) } else if roll { x.roll(ms, s) } else if soak { x.soak(ms, s) } else if rest { x.rest(ms, s) } else if again { x.again(ms, s) } else { x.go(ms, s) } } })
         }
         let bad = r.with { mut x => x.bad }
         if bad == 0 { 0 } else { 1 }

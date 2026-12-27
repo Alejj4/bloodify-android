@@ -210,6 +210,7 @@ try A=1 -- asks
 other() { login > /dev/null; FAKE_OTHER_ACCOUNT=1; says "an app of another account" "another account" bash -c "$(declare -f own_app lim); own_app"; }
 try FAKE_OTHER_ACCOUNT=1 -- other
 devices() { login > /dev/null; lim 30 ./spotfake connect > $t/c 2>&1; for w in "playlist spotify" "^library" "U9 false" "VN true" "told volume 20" "A TV (tv" "told pause" "told seek 5000" "Zr5  2 7" "U8 0 4321" "A Mac (computer, 20%, active, me)"; do grep -q "$w" $t/c || { echo "BAD   devices: no \"$w\""; return 1; }; done
+  grep "a command librespot" $FAKE_LOG && { echo "BAD   a command to a device"; return 1; }
   [ $(grep -c "player/command/from" $FAKE_LOG) = 10 ] && echo "ok    changes elsewhere, devices and their commands" || { echo "BAD   devices: $(grep -c command $FAKE_LOG) commands"; return 1; }; }
 try FAKE_PUSH=1 -- devices
 

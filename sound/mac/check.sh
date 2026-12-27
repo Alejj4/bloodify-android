@@ -11,3 +11,4 @@ clang $flags -O2 -Wfunction-effects -Werror=function-effects check.c -o "$out/pl
 clang $flags -O1 -fsanitize=thread check.c -o "$out/thread" && "$out/thread"
 clang $flags -O1 -fsanitize=address,undefined check.c -o "$out/address" && "$out/address"
 clang $flags -O1 -fsanitize=address,undefined devices.c -o "$out/devices" && "$out/devices"
+clang $flags -Wno-nonnull -framework Foundation -O1 -fsanitize=address,undefined taps.m -o "$out/taps" && "$out/taps"

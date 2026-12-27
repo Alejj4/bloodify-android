@@ -27,6 +27,24 @@ pub enum Spot {
 
 pub enum Msg {
     Nothing
+    /// Once a second while a song is loading.
+    Waited
+    HaltAgain
+    HaltClose
+    HaltWhy
+    HaltDetails
+    HaltAccount
+    SoloOpen
+    SoloClose
+    /// The one button of the step that shows.
+    SoloGo
+    SoloText(str)
+    /// Without pictures and equalizer.
+    SoloDeaf
+    SoloUse(bool)
+    SoloRekey
+    SoloRemove
+    SoloWaited
     Go(Place)
     Back
     Ahead
@@ -279,7 +297,51 @@ pub struct Play {
     /// Set while the person drags the line.
     pub held: Option<f32> = .None
     pub trouble: str = ""
+    /// So many seconds it has been loading.
+    pub waited: u64 = 0
 }
+
+/// How Soloist stands, as far as the window cares.
+@derive(Eq, Show, bind.Pack)
+pub enum SoloState { Off, NeedsKey, BadKey, Fetching { done: u64, total: u64 }, Starting, Unpaired, Ready, Failed(str) }
+
+/// Spotify's own player beside this one, as the window knows it.
+pub struct SoloView {
+    /// It plays Spotify's songs, in place of the player here.
+    pub on: bool = false
+    /// The person has agreed to it; and it has been set up to the end.
+    pub begun: bool = false
+    pub done: bool = false
+    pub hears: Hears = .Unknown
+    /// "Not now", or what macOS answered before: it isn't asked for again by itself.
+    pub settled: Hears = .Unknown
+    pub state: SoloState = .Off
+    /// Its steps are on the window; a new key is wanted; what was typed; what is wrong with it.
+    pub open: bool = false
+    pub rekey: bool = false
+    pub text: str = ""
+    pub bad: str = ""
+    /// Seconds that the person has been at the step with Spotify's app.
+    pub waited: u64 = 0
+    /// The song that plays now is Soloist's.
+    pub now: bool = false
+}
+@derive(Copy, Eq, Show) pub enum SoloStep { What, Key, Fetch, Pair, Hear, Done, Bad }
+
+pub fn State.solo_step(s: State) -> SoloStep {
+    if !s.solo.begun { return .What }
+    if s.solo.rekey { return .Key }
+    match s.solo.state {
+        .NeedsKey | .BadKey => .Key
+        .Failed(_) => .Bad
+        .Unpaired => .Pair
+        .Ready => if s.solo.settled is .Unknown { .Hear } else { .Done }
+        _ => .Fetch
+    }
+}
+
+/// Why the music stands still. It stays until it is put away or a song plays.
+pub struct Halt { pub refused: Refused, pub why: str = "", pub copied: bool = false }
 
 /// A visual to choose. `sliders` are as its file has them.
 pub struct Looks {
@@ -392,6 +454,10 @@ pub struct State {
     pub adder: Option<Adder> = .None
     pub drag: Option<Drag> = .None
     pub toasts: Vec<Toast> = []
+    pub halt: Option<Halt> = .None
+    pub solo: SoloView = SoloView {}
+    /// For Soloist's thread.
+    pub solo_asks: Vec<ToSolo> = []
     pub undos: Vec<Done> = []
     pub redos: Vec<Done> = []
     pub folders: Vec<str> = []
@@ -488,6 +554,8 @@ pub enum News {
     Where { ticket: u64, lists: Vec<(str, Vec<u64>, i64)>, done: bool }
     Looks(Vec<LookInfo>)
     LookTrouble(str)
+    Solo { state: SoloState, hears: Hears }
+    SoloKeyBad
     /// The made-up library, whole.
     Pretend
 }
@@ -499,9 +567,11 @@ pub enum Told {
     /// The song that was ready has followed the one before.
     Followed(u64)
     Ended(u64)
-    Failed { ticket: u64, why: str, passing: bool }
+    Failed { ticket: u64, why: str, passing: bool, refused: Refused }
     /// The headphones are gone; it has paused.
     Unplugged
+    /// Paused, or played on, from another device.
+    Elsewhere(bool)
     Thin(bool)
     /// The song from the last time waits ready.
     Primed
@@ -523,4 +593,4 @@ pub enum Order {
 
 /// For macOS.
 @derive(Eq)
-pub enum Wish { Fullscreen, Copy(str), Folder, DragWindow, ZoomWindow, Reveal(str), Say(str) }
+pub enum Wish { Fullscreen, Copy(str), Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details }

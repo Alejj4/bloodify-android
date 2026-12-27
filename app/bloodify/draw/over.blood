@@ -169,6 +169,43 @@ fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
     }
 }
 
+/// Why the music stands still, above the bar until it is put away or something plays.
+fn draw_halt(mut v: ui.View<Msg>, s: State, h: Halt) {
+    let no = h.refused != .No
+    let (title, text): (str, str) = match h.refused {
+        .Account => ("Spotify won't let this account play here", "Spotify is closing the way Bloodify gets songs, for more and more accounts. Your library and your own files still work.")
+        .Now => ("Spotify is refusing songs right now", "It gave them earlier, so this may pass. Your library and your own files still work.")
+        .No => ("This song doesn't play", if h.why.ends_with(".") { h.why.clone() } else { "${h.why}." })
+    }
+    let w = std.f32.min(520.0, s.w - 48.0)
+    let st = type_of(15.0, REGULAR, DIM)
+    let lines = std.f32.ceil(v.measure_text(text, st.font) / (w - 56.0) + 0.12)
+    let high = 24.0 + 28.0 + 8.0 + lines * 22.0 + 20.0 + 36.0 + 14.0 + 20.0 + 18.0
+    float(mut v, "halt", (s.w - w) * 0.5, s.h - (if s.stage { 40.0 } else { BAR_H + 20.0 }) - high, w, high) { v =>
+        v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: 28.0, top: 24.0, right: 28.0, bottom: 18.0 } }) { v =>
+            line(mut v, "t", title, .Fill, type_of(20.0, BOLD, TEXT))
+            v.describe_heading()
+            v.spacer("g8", .Fill, px(8.0))
+            v.text_box("a", text, .Fill, px(lines * 22.0), v.style(st))
+            v.spacer("g20", .Fill, px(20.0))
+            v.row("deeds", ui.Box { h: px(36.0), gap: 10.0 }) { v =>
+                let solo = no && !s.in_panel && !s.solo.on
+                if solo { pill(mut v, "solo", "Play through Spotify's player", "", true, if s.solo.done { .SoloUse(true) } else { .SoloOpen }) }
+                pill(mut v, "again", "Try again", "", !solo, .HaltAgain)
+                if no && !solo { pill(mut v, "who", "Use another account", "", false, .HaltAccount) }
+            }
+            v.spacer("g14", .Fill, px(14.0))
+            v.row("more", ui.Box { h: px(20.0), gap: 18.0 }) { v =>
+                let quiet = type_of(14.0, MEDIUM, FAINT)
+                if no && !s.in_panel && !s.solo.on { words_button(mut v, "who", "Use another account", quiet, .HaltAccount) }
+                if no { words_button(mut v, "why", "Why?", quiet, .HaltWhy) }
+                words_button(mut v, "copy", if h.copied { "Copied" } else { "Copy details" }, quiet, .HaltDetails)
+            }
+        }
+        v.row("x", ui.Box { h: px(44.0), justify: .End, pad: ui.Insets.all(12.0) }) { v => icon(mut v, s.way(), "close", "xmark", "Close", 28.0, 13.0, DIM, .HaltClose) }
+    }
+}
+
 fn draw_toasts(mut v: ui.View<Msg>, s: State) {
     if s.toasts.is_empty() { return }
     let t = s.toasts[s.toasts.len() - 1]

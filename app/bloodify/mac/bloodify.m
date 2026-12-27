@@ -3,6 +3,7 @@
 // thread but bl_wake, bl_visible and the textures.
 #import <Cocoa/Cocoa.h>
 #import <MediaPlayer/MediaPlayer.h>
+#import <CoreAudio/CoreAudio.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <mach/mach.h>
@@ -373,6 +374,108 @@ static void full_later(NSWindow *w, SEL c, id from) { if (ours_now()) later(^{ g
 static void line_look(void);
 static void new_size(void) { line_look(); round_now(); }
 
+// ---- pictures while an edge is pulled
+//
+// The window's layer makes its pictures anew for every size. Making them, and their first use on the GPU, held the thread up
+// for longer than a fast screen takes from one picture to the next; and with two of them it waits until the screen gives one
+// back. So as long as the pull lasts the toolkit draws on sheets of ours: as large as the screen, used in turn, of which a
+// size takes the upper left part. The newest lies in a layer over the window's own until that one has drawn again.
+@interface BlSheet : NSObject <CAMetalDrawable> {
+@public IOSurfaceRef surface; size_t w, h; uint64_t used;
+}
+@property (nonatomic, strong) id<MTLTexture> texture;
+@property (nonatomic, weak) CAMetalLayer *layer;
+@end
+static CALayer *g_sheet;
+static NSMutableArray<BlSheet *> *g_sheets;
+static bool g_live;
+static int32_t bl_redraw;
+static id (*g_picture)(id, SEL);
+
+@implementation BlSheet
+- (CFTimeInterval)presentedTime { return 0; }
+- (NSUInteger)drawableID { return used; }
+- (void)presentAtTime:(CFTimeInterval)t { (void)t; [self present]; }
+- (void)presentAfterMinimumDuration:(CFTimeInterval)t { (void)t; [self present]; }
+// For tests, which read it back: it isn't drawn on anew before they have.
+- (void)addPresentedHandler:(MTLDrawablePresentedHandler)f {
+    IOSurfaceIncrementUseCount(surface);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{ f(self); IOSurfaceDecrementUseCount(self->surface); });
+}
+// Becomes visible together with the window's new size.
+- (void)present {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!g_sheet) {
+        g_sheet = [CALayer layer];
+        g_sheet.opaque = YES;
+        [_layer insertSublayer:g_sheet atIndex:0];
+    }
+    g_sheet.frame = _layer.bounds;
+    g_sheet.contentsRect = CGRectMake(0, 0, (double)_texture.width / w, (double)_texture.height / h);
+    g_sheet.contents = (__bridge id)surface;
+    [CATransaction commit];
+}
+- (void)dealloc { if (surface) CFRelease(surface); }
+@end
+
+static id sheet_for(CAMetalLayer *l, size_t w, size_t h) {
+    static uint64_t turn;
+    if (!g_sheets) g_sheets = [NSMutableArray array];
+    BlSheet *free_ = nil;
+    for (int tries = 0; !free_; tries++) {
+        for (BlSheet *s in g_sheets) if (s->w >= w && s->h >= h && !IOSurfaceIsInUse(s->surface) && g_sheet.contents != (__bridge id)s->surface && (!free_ || s->used < free_->used)) free_ = s;
+        if (free_) break;
+        // One shows, one waits for its turn, one is drawn on; the fourth is for a screen that is late.
+        if (g_sheets.count < 4 || tries > 16) {
+            NSSize room = [g_window convertRectToBacking:g_window.screen.frame].size;
+            BlSheet *s = [[BlSheet alloc] init];
+            s->w = MAX(w, (size_t)room.width); s->h = MAX(h, (size_t)room.height);
+            size_t row = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, s->w * 4);
+            s->surface = IOSurfaceCreate((__bridge CFDictionaryRef)@{ (id)kIOSurfaceWidth: @(s->w), (id)kIOSurfaceHeight: @(s->h), (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfaceBytesPerRow: @(row), (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA') });
+            if (!s->surface) return nil;
+            CFPropertyListRef colours = l.colorspace ? CGColorSpaceCopyPropertyList(l.colorspace) : NULL;
+            if (colours) { IOSurfaceSetValue(s->surface, kIOSurfaceColorSpace, colours); CFRelease(colours); }
+            if (g_sheets.count >= 4) [g_sheets removeObjectAtIndex:0];
+            [g_sheets addObject:s];
+            free_ = s;
+        } else usleep(500);
+    }
+    if (free_.texture.width != w || free_.texture.height != h) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:l.pixelFormat width:w height:h mipmapped:NO];
+        d.usage = MTLTextureUsageRenderTarget;
+        d.storageMode = MTLStorageModeShared;
+        free_.texture = [l.device newTextureWithDescriptor:d iosurface:free_->surface plane:0];
+        if (!free_.texture) return nil;
+    }
+    free_->used = ++turn;
+    free_.layer = l;
+    return free_;
+}
+static id picture(CAMetalLayer *l, SEL c) {
+    if (g_live && l.presentsWithTransaction && l.superlayer) {
+        CGSize s = l.drawableSize;
+        id d = sheet_for(l, (size_t)s.width, (size_t)s.height);
+        if (d) return d;
+    }
+    // The window's own again: what lies over it goes once this one is there.
+    if (g_sheet && !g_live && l == g_sheet.superlayer) {
+        CALayer *old = g_sheet;
+        g_sheet = nil;
+        g_sheets = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{ [CATransaction begin]; [CATransaction setDisableActions:YES]; [old removeFromSuperlayer]; [CATransaction commit]; });
+    }
+    return g_picture(l, c);
+}
+static void live(bool on) {
+    if (g_live == on) return;
+    g_live = on;
+    // One last time, on the window's own.
+    if (!on) { bl_redraw = 1; new_size(); bl_wake(); }
+}
+// 1 while an edge is pulled; 2 once after it: the window is to be drawn again, on its own pictures.
+int32_t bl_live(void) { if (bl_redraw) { bl_redraw = 0; return 2; } return g_live; }
+
 static void follow_appkit(void) {
     #if __arm64__
     g_later = [NSMutableArray array];
@@ -383,6 +486,9 @@ static void follow_appkit(void) {
     g_full = (void *)class_getMethodImplementation(w, @selector(toggleFullScreen:));
     class_replaceMethod(w, @selector(performZoom:), (IMP)zoom_later, "v@:@");
     class_replaceMethod(w, @selector(toggleFullScreen:), (IMP)full_later, "v@:@");
+    g_picture = (void *)method_setImplementation(class_getInstanceMethod(CAMetalLayer.class, @selector(nextDrawable)), (IMP)picture);
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillStartLiveResizeNotification object:g_window queue:nil usingBlock:^(NSNotification *x) { (void)x; live(true); }];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidEndLiveResizeNotification object:g_window queue:nil usingBlock:^(NSNotification *x) { (void)x; live(false); }];
     for (NSNotificationName n in @[NSWindowDidResizeNotification, NSWindowDidChangeBackingPropertiesNotification])
         [NSNotificationCenter.defaultCenter addObserverForName:n object:g_window queue:nil usingBlock:^(NSNotification *x) { (void)x; new_size(); }];
 }
@@ -459,6 +565,40 @@ void bl_front(void) {
 void bl_copy(const uint8_t *s, uint64_t n) {
     [NSPasteboard.generalPasteboard clearContents];
     [NSPasteboard.generalPasteboard setString:str(s, n) forType:NSPasteboardTypeString];
+}
+int32_t bl_pid(void) { return getpid(); }
+
+// The last steps on the way to a song, and when: any thread may tell one.
+static NSMutableArray *g_steps;
+void bl_step(const uint8_t *s, uint64_t n) {
+    @autoreleasepool {
+        NSString *what = [str(s, n) stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"+ "]];
+        NSRange colon = [what rangeOfString:@" ms: "];
+        if (colon.length) what = [what substringFromIndex:NSMaxRange(colon)];
+        @synchronized (NSCharacterSet.class) {
+            if (!g_steps) g_steps = [NSMutableArray array];
+            if (g_steps.count >= 40) [g_steps removeObjectAtIndex:0];
+            [g_steps addObject:@[@(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9), what]];
+        }
+    }
+}
+static uint32_t device_word(AudioObjectID d, AudioObjectPropertySelector what) {
+    AudioObjectPropertyAddress a = { what, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    uint32_t v = 0, size = sizeof v;
+    return AudioObjectGetPropertyData(d, &a, 0, NULL, &size, &v) == noErr ? v : 0;
+}
+// Only what helps: no names, no account, no songs.
+void bl_details(const uint8_t *why, uint64_t n) {
+    NSMutableString *t = [NSMutableString stringWithFormat:@"Bloodify %@, macOS %@\n%@\n", NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"], NSProcessInfo.processInfo.operatingSystemVersionString, str(why, n)];
+    AudioObjectID d = device_word(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice);
+    uint32_t kind = CFSwapInt32HostToBig(device_word(d, kAudioDevicePropertyTransportType));
+    AudioObjectPropertyAddress a = { kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    double rate = 0; uint32_t size = sizeof rate;
+    AudioObjectGetPropertyData(d, &a, 0, NULL, &size, &rate);
+    [t appendFormat:@"Sound output: %.4s, %.0f Hz\nSteps, in seconds before now:\n", d ? (const char *)&kind : "none", rate];
+    double now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
+    @synchronized (NSCharacterSet.class) { for (NSArray *s in g_steps) [t appendFormat:@"%8.1f  %@\n", now - [s[0] doubleValue], s[1]]; }
+    bl_copy((const uint8_t *)t.UTF8String, [t lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
 }
 void bl_reveal(const uint8_t *s, uint64_t n) { [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ [NSURL fileURLWithPath:str(s, n)] ]]; }
 void bl_browse(const uint8_t *s, uint64_t n) {

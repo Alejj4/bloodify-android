@@ -59,7 +59,7 @@ fn shots() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio }
             load_cover(mut sh, mut look, "pretend:c$n", "app/bloodify/pretend/covers/c$n.jpg")
         }
         let base = pretend_state()
-        let pics: Vec<str> = ["home", "playlist", "liked", "album", "artist", "search", "lyrics", "queue", "eq", "menu", "palette", "add", "drag", "dialog", "stage", "stage-words", "stage-look", "welcome", "no-entry", "guest", "search-none", "search-before", "no-list", "bright", "mosaic", "paused", "adder", "songmenu", "tip", "lib-all", "lib-custom", "lib-list", "lib-large", "lib-small", "lib-menu", "covers-only", "wide", "wide-now", "settings", "small", "scripts", "scrolled", "scrolling", "scrolled-narrow", "scrolled-panel", "scrolled-artist", "tint-light", "tint-grey", "folded"]
+        let pics: Vec<str> = ["home", "playlist", "liked", "album", "artist", "search", "lyrics", "queue", "eq", "menu", "palette", "add", "drag", "dialog", "stage", "stage-words", "stage-look", "welcome", "no-entry", "guest", "search-none", "search-before", "no-list", "bright", "mosaic", "paused", "adder", "songmenu", "tip", "lib-all", "lib-custom", "lib-list", "lib-large", "lib-small", "lib-menu", "covers-only", "wide", "wide-now", "settings", "small", "scripts", "scrolled", "scrolling", "scrolled-narrow", "scrolled-panel", "scrolled-artist", "tint-light", "tint-grey", "folded", "solo-1", "solo-2", "solo-3", "solo-4", "solo-5", "solo-6", "solo-7", "solo-8", "halt-account", "halt-now", "halt-slow"]
         for name in only { if name.starts_with("tip:") { pics.push(name.clone()) } }
         for name in pics {
             if !only.is_empty() && !only.contains(name) { continue }
@@ -127,6 +127,16 @@ priv fn screen_of(mut s: State, name: str) {
             s.scroll.insert(uri, 40.0)
         }
         "folded" => s.side_small = true
+        "solo-1" | "solo-2" | "solo-3" | "solo-4" | "solo-5" | "solo-6" | "solo-7" | "solo-8" => {
+            let states: [SoloState; 8] = [.Off, .NeedsKey, .BadKey, .Fetching { done: 9_300_000, total: 16_000_000 }, .Unpaired, .Ready, .Ready, .Failed(soloist.Trouble.message(.Denied))]
+            let i = name.byte(5).to_u64() - 49
+            s.solo = SoloView { open: true, begun: i > 0, state: states[i].clone(), settled: if i == 6 { .Yes } else { .Unknown } }
+        }
+        "halt-account" | "halt-now" | "halt-slow" => {
+            s.play.on = false
+            s.play.trouble = "Not played"
+            s.halt = .Some(Halt { refused: if name == "halt-account" { .Account } else if name == "halt-now" { .Now } else { .No }, why: "It didn't start within 30 seconds" })
+        }
         "scripts" => {
             // Titles in other scripts beside Latin.
             s.place = .List("spotify:playlist:p4")
@@ -223,7 +233,7 @@ priv fn screen_of(mut s: State, name: str) {
         "stage-look" => {
             s.stage = true
             s.stage_settings = true
-            s.looks = Looks { at: 1, all: [LookInfo { id: "light-show", name: "Light show" }, LookInfo { id: "melt", name: "Melt", sliders: [Slider { name: FROM_COVER.clone(), label: "Colours", min: 0.0, max: 1.0, step: 1.0, usual: 0.0, options: ["Its own", "From the cover"] }, Slider { name: "speed", label: "Speed", min: 0.0, max: 2.0, step: 0.01, usual: 1.0 }, Slider { name: "swirl", label: "Swirl", min: 0.0, max: 2.0, step: 0.01, usual: 1.3 }, Slider { name: "folds", label: "Folds", min: 0.0, max: 1.0, step: 0.01, usual: 0.5 }] }, LookInfo { id: "pixel", name: "Pixel" }, LookInfo { id: "minimal", name: "Minimal" }, LookInfo { id: "mine", name: "My first one", own: true }] }
+            s.looks = Looks { at: 1, all: [LookInfo { id: "light-show", name: "Light show" }, LookInfo { id: "melt", name: "Melt", sliders: [Slider { name: FROM_COVER.clone(), label: "Colours", min: 0.0, max: 1.0, step: 1.0, usual: 0.0, options: ["Its own", "From the cover"] }, Slider { name: "speed", label: "Speed", min: 0.0, max: 2.0, step: 0.01, usual: 1.0 }, Slider { name: "swirl", label: "Swirl", min: 0.0, max: 2.0, step: 0.01, usual: 1.3 }, Slider { name: "folds", label: "Folds", min: 0.0, max: 1.0, step: 0.01, usual: 0.5 }] }, LookInfo { id: "blocks", name: "Blocks" }, LookInfo { id: "minimal", name: "Minimal" }, LookInfo { id: "mine", name: "My first one", own: true }] }
         }
         "welcome" => s.who = .Out
         "no-entry" => {

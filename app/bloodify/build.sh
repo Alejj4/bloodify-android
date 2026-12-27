@@ -7,7 +7,7 @@ if [ "$1" = swap ]; then
   if pgrep -x Bloodify > /dev/null; then echo "Bloodify is still running"; exit 1; fi
   rm -rf out/Bloodify.app; mv out/Bloodify-next.app out/Bloodify.app; echo "out/Bloodify.app is the new one"; exit
 fi
-id=com.awesamarth.bloodify; version=0.1.0; new=out/.Bloodify.app; app=out/Bloodify.app; tmp=$(mktemp -d); trap 'rm -rf "$tmp" "$new"' EXIT
+id=com.awesamarth.bloodify; version=0.2.0; new=out/.Bloodify.app; app=out/Bloodify.app; tmp=$(mktemp -d); trap 'rm -rf "$tmp" "$new"' EXIT
 rm -rf "$new"; mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources/fonts"
 blood build --release bloodify.main -o "$new/Contents/MacOS/Bloodify"
 cp app/bloodify/fonts/*.ttf app/bloodify/fonts/*.txt "$new/Contents/Resources/fonts/"
@@ -44,6 +44,8 @@ cat > "$new/Contents/Info.plist" <<P
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>LSMultipleInstancesProhibited</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAudioCaptureUsageDescription</key><string>Bloodify plays the sound of Spotify's own player through its equalizer and visualizers. Nothing is recorded or saved.</string>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>NSHumanReadableCopyright</key><string>© 2026 Awesamarth. MIT License.</string>
 </dict></plist>
 P

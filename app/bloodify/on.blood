@@ -32,6 +32,10 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if s.asking && !(m is .Tick | .Nothing | .Moved | .Quiet | .Go(.Search) | .Query(_) | .TipOver { .. } | .TipOut(_) | .TipNow(_) | .TipCold(_) | .RollEnd(_) | .Hush(_) | .EdgeOver(_) | .DragTo { .. } | .Close) { s.asking = false }
     if m is .Slide { .. } | .LookReset { s.looks.rev += 1 }
+    if m is .SoloOpen | .SoloClose | .SoloGo | .SoloText(_) | .SoloDeaf | .SoloUse(_) | .SoloRekey | .SoloRemove | .SoloWaited {
+        s.solo_on_(m, mut cmds)
+        return
+    }
     match move m {
         .Nothing | .Tick => {}
         .Go(p) => if p is .Search { s.ask(mut cmds) } else { s.go(p) }
@@ -332,6 +336,8 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Redo => s.undo(true, mut cmds)
         .Close => {
             if s.side_menu { s.side_menu = false } else if s.menu is .Some(_) || s.palette is .Some(_) || s.dialog is .Some(_) || s.adder is .Some(_) { s.close_all() }
+            else if s.solo.open { s.solo_on_(.SoloClose, mut cmds) }
+            else if s.halt is .Some(_) { s.halt = .None }
             else if s.side_find { s.happen(.SideFind(false), mut cmds) }
             else if s.eq_open { s.eq_open = false }
             else if s.stage { if s.stage_settings { s.stage_settings = false } else { s.stage = false } }
@@ -375,6 +381,23 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .OwnVisuals => s.wishes.push(.Reveal(""))
         .ClearSongs => s.asks.push(.Kept { clear: true })
+        .Waited => s.waited()
+        .SoloOpen | .SoloClose | .SoloGo | .SoloText(_) | .SoloDeaf | .SoloUse(_) | .SoloRekey | .SoloRemove | .SoloWaited => {}
+        .HaltAgain => {
+            s.halt = .None
+            if s.play.trouble.is_empty() { return }
+            s.toggle(mut cmds)
+        }
+        .HaltClose => s.halt = .None
+        .HaltWhy => s.wishes.push(.Browse("https://github.com/awesamarth/bloodify#some-accounts-cannot-play"))
+        .HaltDetails => {
+            s.wishes.push(.Details)
+            if s.halt is .Some(h) { s.halt = .Some(Halt { copied: true, ..h.clone() }) }
+        }
+        .HaltAccount => {
+            s.halt = .None
+            s.asks.push(.SignOut)
+        }
         .Hush(id) => s.toasts.retain { t => t.id != id }
         .Line(key) => if s.queue.jump(key) is .Some(e) { s.start(e, mut cmds) }
         .SignIn => {
@@ -458,7 +481,7 @@ priv fn State.browsed(mut s: State) {
     s.side_scroll = 0.0
 }
 
-priv fn State.close_all(mut s: State) {
+fn State.close_all(mut s: State) {
     s.side_menu = false
     s.adder = .None
     s.menu = .None
@@ -550,6 +573,7 @@ priv fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
     s.ready = .None
     s.took_ms = 0
     s.play = Play { song: .Some(e.song), on: true, loading: true }
+    s.halt = .None
     s.orders.push(.Play { ticket: s.playing, uri, from_ms: 0, paused: false })
     s.want_words()
     s.prepare()
@@ -601,25 +625,29 @@ priv fn State.toggle(mut s: State, mut cmds: ui.Cmds<Msg>) {
         return
     }
     if !s.play.trouble.is_empty() {
-        if s.queue.now is .Some(e) { s.start(e, mut cmds) }
+        if s.queue.now is .Some(e) { s.start_at(e, s.play.at_ms, mut cmds) }
         return
     }
     s.play.on = !s.play.on
     if s.playing == 0 && s.play.on && s.queue.now is .Some(e) {
         // The song of the last time, from where it was.
-        let at = s.play.at_ms
-        s.start(e, mut cmds)
-        s.play.at_ms = at
-        if s.orders.len() > 0 { for i in 0..s.orders.len() { if s.orders[i] is .Play { ticket, uri, .. } { s.orders[i] = .Play { ticket, uri: uri.clone(), from_ms: at, paused: false } } } }
+        s.start_at(e, s.play.at_ms, mut cmds)
         return
     }
     s.orders.push(if s.play.on { .Resume } else { .Pause })
+}
+
+fn State.start_at(mut s: State, e: Entry, at: u64, mut cmds: ui.Cmds<Msg>) {
+    s.start(e, mut cmds)
+    s.play.at_ms = at
+    for i in 0..s.orders.len() { if s.orders[i] is .Play { ticket, uri, .. } { s.orders[i] = .Play { ticket, uri: uri.clone(), from_ms: at, paused: false } } }
 }
 
 /// The song from the last time and its place, while nobody has played anything yet.
 pub fn State.restored(s: State) -> Option<(str, u64)> {
     if s.playing != 0 { return .None }
     let .Some(x) = s.song_now() else { return .None }
+    if s.solo.on && !x.uri.starts_with("file:") { return .None }
     if !x.blocked.is_empty() { return .None }
     .Some((x.uri.clone(), s.play.at_ms))
 }

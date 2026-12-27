@@ -25,6 +25,9 @@ provide { sound.Mac } {
 - **`files/`** reads samples through macOS (`File`), and tags, cover and lyrics by itself (`read_tags`, `read_folder`).
 - **`speaker/`**: `write`, `pause`, `resume`, `flush`, `finish`, `volume`, `heard`, `state`. After a seek or for another
   song: `flush`, then write. `heard` counts from the last flush. At the end of the last song: `finish`.
+- **`tap/`** is another process's sound, for playing through Spotify's Soloist: taken before it is heard, passed through
+  equalizer and speaker, kept nowhere. `CaptureCheck` asks macOS for permission, `Tap.open(pid)` and `Tap.flow` do the
+  rest. A refusal, a failure or our own crash leaves that process audible by itself. macOS 14.2 or later.
 - **`tone/`** is all that on the command line: `blood build tone.main -o tone && ./tone --help`.
 
 ## Good to know
@@ -39,6 +42,6 @@ provide { sound.Mac } {
 ## Checks
 
 `blood test sound` needs `ffmpeg`. `mac/check.sh` proves that the audio callback can't block and that its threads don't
-race, and plays through 248 ways in which headphones can vanish, against a made-up Core Audio. Neither opens a device
-or makes a sound. What needs a person and a device is `tone play`: heard clean on Bluetooth
+race, and plays through 248 ways in which headphones can vanish, against a made-up Core Audio; the tap goes through its life and every failing call the same way. Neither opens a device,
+makes a sound or makes a real tap: that would put macOS's question in front of whoever sits there. What needs a person and a device is `tone play`: heard clean on Bluetooth
 headphones in December 2026; switching outputs and headphones while it plays was not tried.

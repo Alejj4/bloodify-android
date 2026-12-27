@@ -344,20 +344,23 @@ pub fn Session.tell_device(mut s: Session, to: str, c: Command) needs { World } 
         .Resume => "\"endpoint\":\"resume\"",
         .Next => "\"endpoint\":\"skip_next\"",
         .Previous => "\"endpoint\":\"skip_prev\"",
-        .Seek(ms) => "\"endpoint\":\"seek_to\",\"value\":$ms",
+        .Seek(ms) => "\"endpoint\":\"seek_to\",\"value\":$ms,\"position\":$ms",
         .Shuffle(on) => "\"endpoint\":\"set_shuffling_context\",\"value\":$on",
         .Repeat { all, one } => "\"endpoint\":\"set_options\",\"repeating_context\":$all,\"repeating_track\":$one",
         .Queue(uri) => "\"endpoint\":\"add_to_queue\",\"track\":{\"uri\":${quoted(uri)}}",
         .Volume(_) => "",
         .Play { context, songs, song, index, at_ms } => {
+            // A list without an address must not have an empty one: librespot, for one, would look for that.
             let where = if context.is_empty() {
-                "{\"uri\":\"\",\"url\":\"\",\"pages\":[{\"tracks\":[${std.text.join(["{\"uri\":${quoted(u)}}" for u in songs], ",")}]}],\"metadata\":{}}"
+                "{\"pages\":[{\"tracks\":[${std.text.join(["{\"uri\":${quoted(u)}}" for u in songs], ",")}]}],\"metadata\":{}}"
             } else { "{\"uri\":${quoted(context)},\"url\":${quoted("context://$context")},\"metadata\":{}}" }
             let skip = if !song.is_empty() { "\"track_uri\":${quoted(song)}" } else if index > 0 { "\"track_index\":$index" } else { "" }
             "\"endpoint\":\"play\",\"context\":$where,\"play_origin\":{\"feature_identifier\":\"blood-music\"},\"options\":{\"license\":\"on-demand\",\"skip_to\":{$skip},\"player_options_override\":{}${if at_ms > 0 { ",\"seek_to\":$at_ms" } else { "" }}}"
         },
     }
-    steer(mut s, "POST", "/connect-state/v1/player/command/from/${s.device}/to/$to", "{\"command\":{$words}}")?
+    // librespot drops a command without these.
+    let log = "\"logging_params\":{\"command_id\":\"${std.enc.hex_str(random(16)?)}\",\"device_identifier\":${quoted(s.device)},\"command_initiated_time\":${now_ms()},\"interaction_ids\":[],\"page_instance_ids\":[]}"
+    steer(mut s, "POST", "/connect-state/v1/player/command/from/${s.device}/to/$to", "{\"command\":{$words,$log}}")?
 }
 
 /// A wish to a device is sent once: "next" twice would be two songs.

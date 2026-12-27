@@ -13,13 +13,14 @@ Package {
         Dep { name: "visuals" }
         Dep { name: "visuals.metal", allow_ffi: true }
         Dep { name: "librespot", allow_ffi: true }
+        Dep { name: "soloist", allow_ffi: true }
     ]
     ffi: Ffi {
         symbols: ["bl_*"]
         macos: Link {
             c_sources: ["mac/bloodify.m"]
             c_flags: ["-std=c17", "-fobjc-arc", "-O2", "-Wall", "-Wextra"]
-            frameworks: ["Cocoa", "MediaPlayer", "Metal", "QuartzCore"]
+            frameworks: ["Cocoa", "MediaPlayer", "Metal", "QuartzCore", "IOSurface", "CoreAudio"]
         }
     }
 }

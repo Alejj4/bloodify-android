@@ -19,6 +19,12 @@ pub shareable extern service Mac {
     priv fn speaker_state(s: u64, now_ns: u64, mut out: RawState) = "sm_speaker_state"
     priv fn speaker_pull(s: u64, mut out: [f32], at_ns: u64) = "sm_speaker_pull"
     priv fn speaker_unplug(s: u64) = "sm_speaker_unplug"
+
+    priv fn tap_new(pid: i32, mute: u8) -> u64 = "sm_tap_new"
+    priv fn tap_free(t: u64) = "sm_tap_free"
+    priv fn tap_read(t: u64, mut out: [f32]) -> u64 = "sm_tap_read"
+    priv fn tap_state(t: u64, mut out: RawTap) = "sm_tap_state"
+    priv fn tap_put(t: u64, samples: [f32]) = "sm_tap_put"
 }
 
 /// `SM_NO_ENTRY` in `sound_mac.h`

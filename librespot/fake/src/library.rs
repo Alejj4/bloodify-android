@@ -425,6 +425,16 @@ pub fn connect(w: &World, c: &mut TcpStream, method: &str, path: &str, h: &HashM
         }
         return Ok(());
     }
+    if path.starts_with("connect-state/v1/player/command/from/") {
+        // As librespot reads what comes to it. FAKE_BRIDGE: the file from which another pretended player takes it.
+        let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        match serde_json::from_value::<librespot_core::dealer::protocol::Command>(v["command"].clone()) {
+            Ok(librespot_core::dealer::protocol::Command::Unknown(_)) => w.say("a command librespot doesn't know".into()),
+            Err(e) => w.say(format!("a command librespot can't read: {e}")),
+            Ok(_) => {}
+        }
+        if let Ok(f) = std::env::var("FAKE_BRIDGE") { let _ = std::fs::write(format!("{f}.new"), body); let _ = std::fs::rename(format!("{f}.new"), f); }
+    }
     w.say(format!("{line} {}", String::from_utf8_lossy(body)));
     reply(c, 200, "", b"")
 }

@@ -94,6 +94,10 @@ pub fn library_on(move config: librespot.Config, first: str, inbox: std.sync.Cha
         let until = std.sys.Clock.now() + wait.to_u64() * 1_000_000_000
         wait = std.num.min(wait * 2, 60)
         let out = shut || after is .SignedOut || nobody()
+        // What waited for this session gets its answer too: the player asks only once.
+        while d.pending.find_index({ x => x is .Errand(_) }) is .Some(i) {
+            if move (try d.pending.remove(i)).ok() is .Some(.Errand(e)) { turn_away(e, deck, out) } else { break }
+        }
         while !(after is .Quit) {
             let now = std.sys.Clock.now()
             if !out && now >= until { break }
@@ -101,7 +105,10 @@ pub fn library_on(move config: librespot.Config, first: str, inbox: std.sync.Cha
             if m is .Err(.Closed) { return }
             if move std.Result.ok(move m) is .Some(x) {
                 if x is .Quit { return }
-                if x is .Errand(.Open(uri)) { let _ = deck.try_send(.NotOpened { uri: uri.clone(), why: if out { "Sign in to Spotify to play this" } else { "No connection to Spotify" }, passing: true }) }
+                if x is .Errand(_) {
+                    if move x is .Errand(e) { turn_away(e, deck, out) }
+                    continue
+                }
                 if x is .Ask(a) {
                     if a is .Change { ticket, .. } | .TakeBack { ticket, .. } {
                         let _ = news.try_send(.Failed { ticket, why: "No connection to Spotify: nothing was changed" })
@@ -120,6 +127,18 @@ pub fn library_on(move config: librespot.Config, first: str, inbox: std.sync.Cha
         }
         if after is .Quit { return }
     }
+}
+
+/// The answer to what the player asks while there is no session.
+priv fn turn_away(move e: Errand, deck: std.sync.Channel<ToPlayer>, out: bool) needs { librespot.Web, librespot.Disk } {
+    let uri = match move e {
+        .Open(uri) => uri
+        .Renew { uri, song } => {
+            song.close()
+            uri
+        }
+    }
+    let _ = deck.try_send(.NotOpened { uri, why: if out { "Sign in to Spotify to play this" } else { "No connection to Spotify" }, passing: true })
 }
 
 /// The first sign-in, in the browser. The session it makes is kept in the Keychain and opened again by the thread.
@@ -255,7 +274,10 @@ priv fn Desk.pick(mut d: Desk) -> Option<ToLibrary> {
 priv fn Desk.run(mut d: Desk, mut s: librespot.Session, e: Errand, deck: std.sync.Channel<ToPlayer>) needs { librespot.World } {
     match e {
         .Open(uri) => {
-            let out: ToPlayer = try { .Opened { uri: uri.clone(), song: s.song(librespot.Uri.parse(uri)?)? } } catch { x => .NotOpened { uri: uri.clone(), why: say_error(x), passing: x.is_passing() } }
+            let out: ToPlayer = try { .Opened { uri: uri.clone(), song: s.song(librespot.Uri.parse(uri)?)? } } catch { x => {
+                let refused: Refused = if x is .KeyRefused { if s.gave_keys() { .Now } else { .Account } } else { .No }
+                .NotOpened { uri: uri.clone(), why: say_error(x), passing: x.is_passing(), refused }
+            } }
             let _ = deck.try_send(out)
         }
         .Renew { uri, song } => {

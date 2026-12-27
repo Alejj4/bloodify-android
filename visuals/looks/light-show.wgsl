@@ -200,9 +200,6 @@ fn concrete(p: vec2f) -> f32 {
     v = select(select(0.30, 0.62, c.y < 0.0), 0.42, side) + 0.12 * gnoise(vec2f(along, log(deep) * 7.0) * 2.0);
     v *= 0.55 + 0.45 * smoothstep(1.0, 1.14, deep);
   }
-  // The table they stand on.
-  let table = vec2f(abs(p.x) - 0.25, p.y + 0.040);
-  if (table.x < 0.0 && table.y < 0.0) { v = 0.06 + 0.7 * smoothstep(-0.006, -0.002, table.y); }
   return v;
 }
 

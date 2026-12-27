@@ -126,6 +126,10 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
             v.text_box("n", "${std.f32.round(z * 100.0).to_u64()} %", px(56.0), px(20.0), v.style(ui.Style { color: .Some(ink(DIM)), font: ui.Font.aligned(14.0, DIGITS, .Right) }))
             slider_held(mut v, s.way(), "z", "Size", z - 0.8, 150.0) { x, pulled => if pulled { .ZoomHold(0.8 + x) } else { .ZoomTo(0.8 + x) } }
         }
+        if !s.in_panel {
+            v.rect("l6", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+            draw_solo_row(mut v, s)
+        }
         v.rect("l4", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
         v.row("eq", ui.Box { h: px(68.0), align: .Center }) { v =>
             setting(mut v, "s", "Equalizer", if !s.eq_on { "Off" } else if s.preset < 12 { preset_name(s.preset) } else { "Your own curve" })

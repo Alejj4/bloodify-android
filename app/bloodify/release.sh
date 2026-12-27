@@ -1,5 +1,5 @@
 #!/bin/bash
-# Packs out/Bloodify.app, as build.sh left it, for others: a zip that keeps the signature, and its checksum.
+# Packs out/Bloodify.app, as build.sh left it, for others: a zip and a disk image that keep the signature, and checksums.
 #   app/bloodify/release.sh [APP]
 set -e
 cd "$(dirname "$0")/../.."; app=${1:-out/Bloodify.app}
@@ -17,3 +17,11 @@ ditto -c -k --norsrc --keepParent "$tmp/Bloodify.app" "$dir/$name"
 # As it will be unpacked elsewhere.
 ditto -x -k "$dir/$name" "$tmp/x"; codesign --verify --strict --deep "$tmp/x/Bloodify.app"
 ls -l "$dir/$name" | awk '{print $9, $5, "bytes"}'; cat "$dir/$name.sha256"
+
+# The same app beside a way into the Applications folder.
+image=${name%.zip}.dmg; mkdir "$tmp/image"; mv "$tmp/x/Bloodify.app" "$tmp/image/"; ln -s /Applications "$tmp/image/Applications"
+rm -f "$dir/$image" "$dir/$image.sha256"
+hdiutil create -quiet -volname Bloodify -srcfolder "$tmp/image" -fs HFS+ -format ULFO "$dir/$image"
+hdiutil verify -quiet "$dir/$image"
+(cd $dir && shasum -a 256 "$image" > "$image.sha256")
+ls -l "$dir/$image" | awk '{print $9, $5, "bytes"}'; cat "$dir/$image.sha256"

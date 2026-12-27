@@ -54,6 +54,7 @@ struct Lines {
     forgetter: Forgetter = Forgetter {}
     /// What the visuals' thread was told last.
     size: (u64, u64)
+    pulled: bool = false
     look: str = ""
     look_rev: u64 = 0
     set: Vec<shader.Setting> = []
@@ -73,7 +74,7 @@ struct Lines {
 }
 
 /// `each` is called in every round with the milliseconds since the start and answers whether to go on; tests use it.
-pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { librespot.World, MacAny, MacWindow, ui.WindowHost, ui.MacUnsafeHost, visuals.metal.Mtl, sound.Mac, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { librespot.World, librespot.MacCalls, soloist.Mac, std.sys.Process, MacAny, MacWindow, ui.WindowHost, ui.MacUnsafeHost, visuals.metal.Mtl, sound.Mac, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let began = std.sys.Clock.now()
     let d = dirs(mode)
     let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
@@ -90,6 +91,8 @@ pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { libres
     defer std.sync.Channel.release(move chores)
     let painted: std.sync.Channel<Painted> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move painted)
+    let solo: std.sync.Channel<ToSolo> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move solo)
     let screen: std.sync.Channel<ToScreen> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move screen)
     let now = std.sync.Mutex.new(Now {})
@@ -112,6 +115,7 @@ pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { libres
         let t2 = fork { if mode.pretend { pretend_on(library, news) { MacAny.wake() } } else { library_on(mode.config.clone(), first, library, news, deck, { url => if quiet { std.sys.Fs.write_atomic("${d.state}/browse", url) ?? {} } else { MacAny.browse(url) } }) { MacAny.wake() } } }
         let t3 = fork { provide { std.tasks.PoolTasks } { work_on(d.covers, d.made_up, chores, painted, news) { MacAny.wake() } } }
         let t4 = fork { provide { std.tasks.PoolTasks } { work_on(d.covers, d.made_up, chores, painted, news) { MacAny.wake() } } }
+        let t5 = fork { solo_on(quiet, soloist.Config { folder: "${d.state}/soloist", cache: "${d.cache}/soloist", entry: if quiet { "Bloodify Soloist test" } else { "Bloodify Soloist" }, testing: quiet }, solo, news, told, now, ring) { MacAny.wake() } }
         let t7 = fork { provide { visuals.metal.Mtl } { screen_on(d.visuals, screen, news, now, ring, frame) { MacAny.wake() } } }
 
         if s.place is .List(u) { let _ = library.try_send(.Ask(.List(u.clone()))) }
@@ -119,7 +123,7 @@ pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { libres
         s.tell_eq()
         let _ = chores.try_send(.Files(.Folders(s.folders.clone())))
 
-        out = window_loop(mode, d, mut s, began, news, told, deck, late, library, chores, painted, screen, now, frame, each)
+        out = window_loop(mode, d, mut s, began, news, told, deck, late, library, chores, painted, screen, solo, now, frame, each)
 
         s.ended(d.state)
         // Nobody waits for the network when the person has said goodbye.
@@ -127,6 +131,7 @@ pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { libres
         let _ = deck.try_send(.Quit)
         let _ = library.try_send(.Quit)
         let _ = screen.try_send(.Quit)
+        let _ = solo.try_send(.Quit)
         std.sync.Channel.close(chores)
         std.sync.Channel.close(late)
         let _ = t0.join()
@@ -135,13 +140,14 @@ pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { libres
         let _ = t3.join()
         let _ = t4.join()
         let _ = t7.join()
+        let _ = t5.join()
     }
     out
 }
 
 priv fn window_loop(
     mode: Mode, d: Dirs, mut s: State, began: u64, news: std.sync.Channel<News>, told: std.sync.Channel<Told>, deck: std.sync.Channel<ToPlayer>, late: std.sync.Channel<ToPlayer>, library: std.sync.Channel<ToLibrary>, chores: std.sync.Channel<Chore>,
-    painted: std.sync.Channel<Painted>, screen: std.sync.Channel<ToScreen>, now: std.sync.Mutex<Now>, frame: std.sync.Mutex<Frame>, each: (u64, State) -> bool,
+    painted: std.sync.Channel<Painted>, screen: std.sync.Channel<ToScreen>, solo: std.sync.Channel<ToSolo>, now: std.sync.Mutex<Now>, frame: std.sync.Mutex<Frame>, each: (u64, State) -> bool,
 ) -> u8 needs { MacAny, MacWindow, ui.WindowHost, ui.MacUnsafeHost, std.sys.Clock, std.sys.Stdio } {
     let bare = mode.quiet && !mode.window
     MacWindow.before()
@@ -165,6 +171,9 @@ priv fn window_loop(
     loop {
         // What is drawn in one round is shown at the start of the next: AppKit goes on after both.
         followed = !followed && MacWindow.follow() != 0
+        let live = if dressed && !bare { MacWindow.live() } else { 0 }
+        if live == 2 { r.invalidate(ui.app.MAIN) }
+        l.pulled = live == 1
         if dressed && !bare {
             let (w, h) = (0.0f64, 0.0f64)
             MacWindow.size(mut w, mut h)
@@ -202,10 +211,12 @@ priv fn window_loop(
         if turns < 3 { r.wake_now() }
         let on_ = r.next(
             mut s,
-            { _s, mut sh =>
+            { s, mut sh =>
                 sh.window_with(ui.app.MAIN, "Bloodify", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(mode.w, mode.h), min: .Some(ui.app.Size.new(960.0, 620.0)), visible: !mode.window }, capacity: 1024 })
                 sh.on_change { i => .Resized { w: i.w, h: i.h, focused: i.focused, scale: i.scale } }
                 if scripted { sh.every("script", std.time.millis(mode.beat.to_i64()), .Nothing) }
+                if s.solo.open && (s.solo.state is .Unpaired) { sh.every("pair", std.time.seconds(1), .SoloWaited) }
+                if s.play.loading { sh.every("load", std.time.seconds(1), .Waited) }
                 if ticking { sh.every("clock", std.time.millis(if bare { 250 } else { 125 }), .Tick) }
             },
             { _id, s, mut v => draw(mut v, look, s) },
@@ -321,6 +332,8 @@ priv fn window_loop(
 
         // What the state wants of the others
         if s.asks.any({ a => a is .Library }) { look.covers.forget_missing() }
+        s.for_solo(solo, mut l.hands.nth)
+        now.with { mut x => x.solo = s.solo.now }
         if mode.lag > 0 { l.hands.pass(mut s, library, late, chores) } else { l.hands.pass(mut s, library, deck, chores) }
         for w in std.mem.replace(mut s.wishes, []) {
             if mode.quiet { continue }
@@ -332,6 +345,8 @@ priv fn window_loop(
                 .ZoomWindow => MacWindow.drag(1)
                 .Reveal(x) => MacWindow.reveal(if x.is_empty() { d.visuals } else { x })
                 .Say(_) => {}
+                .Browse(url) => MacAny.browse(url)
+                .Details => MacWindow.details(if s.halt is .Some(h) { h.why } else { "" })
             }
         }
         l.follow(mut s, look, screen, mode.quiet)
@@ -438,7 +453,8 @@ priv fn State.total(s: State) -> u64 { if s.song_now() is .Some(x) { x.ms } else
 
 /// Tells the visuals' thread what it needs to know when it changes.
 priv fn Lines.follow(mut l: Lines, mut s: State, look: Look, screen: std.sync.Channel<ToScreen>, quiet: bool) needs { MacWindow } {
-    let size: (u64, u64) = if s.stage { ((s.w * s.scale * s.zoom).to_u64(), (s.h * s.scale * s.zoom).to_u64()) } else { (0, 0) }
+    // The visual keeps its pixels until the edge is let go.
+    let size: (u64, u64) = if s.stage && l.pulled && l.size.0 != 0 { l.size } else if s.stage { ((s.w * s.scale * s.zoom).to_u64(), (s.h * s.scale * s.zoom).to_u64()) } else { (0, 0) }
     if size != l.size {
         l.size = size
         let _ = screen.try_send(if s.stage { .On { w: size.0, h: size.1, look: if s.looks.at < s.looks.all.len() { s.looks.all[s.looks.at].id.clone() } else { s.look_wanted.clone() } } } else { .Off })
@@ -536,7 +552,7 @@ pub fn pretend_on(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<New
 pub const KEEP_SONGS: u64 = 500_000_000
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Vault.Mac("Bloodify", false), librespot.Journal.Quiet, ui.WindowHost, ui.MacUnsafeHost, MacAny, MacWindow, visuals.metal.Mtl } {
+    provide { std.sys.Host, std.tasks.PoolTasks, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Vault.Mac("Bloodify", false), soloist.Mac, ui.WindowHost, ui.MacUnsafeHost, MacAny, Trail, MacWindow, visuals.metal.Mtl } {
         if MacWindow.alone() == 0 { return 0 }
         let songs = "${std.sys.Env.var("HOME") ?? "/tmp"}/Library/Caches/Bloodify/songs"
         provide { librespot.Disk.Mac(songs, KEEP_SONGS) } { run_app(Mode {}, { _ms, _s => true }) }

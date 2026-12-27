@@ -36,6 +36,8 @@ pub struct World {
 pub fn flag(n: &str) -> u32 { std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(0) }
 /// Whether the network is gone: the file named by FAKE_GONE is there.
 fn gone() -> bool { std::env::var("FAKE_GONE").map(|f| std::path::Path::new(&f).exists()).unwrap_or(false) }
+/// Nothing more comes on this connection, and it stays open.
+fn silence() { loop { std::thread::sleep(Duration::from_secs(3600)) } }
 /// FAKE_NET is how many milliseconds an answer takes.
 fn far(times: u64) { std::thread::sleep(Duration::from_millis(flag("FAKE_NET") as u64 * times)) }
 pub fn now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 }
@@ -91,6 +93,8 @@ fn send(out: &Mutex<(TcpStream, shannon::Shannon, u32)>, cmd: u8, data: &[u8]) -
 
 fn accesspoint(w: &World, mut c: TcpStream) -> std::io::Result<()> {
     if gone() { return Ok(()) }
+    // The port that a network blocks: taken, and never a word.
+    if flag("FAKE_AP_SILENT") > 0 && w.nth("ap") + 1 >= flag("FAKE_AP_SILENT") { silence() }
     let _ = ApCodec::new(&[0; 32], &[0; 32]);
     let conn = w.conns.fetch_add(1, SeqCst);
     c.set_nodelay(true)?;
@@ -184,6 +188,9 @@ fn accesspoint(w: &World, mut c: TcpStream) -> std::io::Result<()> {
                 far(1);
                 w.say(format!("AP key request file={} gid={} rest={}", hex::encode(&d[..20]), hex::encode(&d[20..36]), hex::encode(&d[36..])));
                 if flag("FAKE_DROP_KEY") > k { w.say("AP dropped the line".into()); let _ = l.c.shutdown(std::net::Shutdown::Both); return Ok(()); }
+                if flag("FAKE_KEY_SILENT") > k { w.say("AP key question left unanswered".into()); continue; }
+                // From this one on; 0 for never. So the first song opens and later ones don't.
+                if flag("FAKE_REFUSE_FROM") > 0 && k >= flag("FAKE_REFUSE_FROM") { let mut a = d[36..40].to_vec(); a.extend([0, 1]); send(&l.out, 0x0e, &a)?; continue; }
                 if flag("FAKE_REFUSE_KEY") > k { let mut a = d[36..40].to_vec(); a.extend([0, 1]); send(&l.out, 0x0e, &a)?; continue; }
                 let mut a = d[36..40].to_vec(); a.extend(KEY); send(&l.out, 0x0d, &a)?;
             }
@@ -320,6 +327,8 @@ fn answer(w: &World, c: &mut TcpStream, method: &str, host: &str, path: &str, qu
         h2 if h2.starts_with("audio") => {
             let k = w.nth("cdn");
             let range = h.get("range").cloned().unwrap_or_default(); w.say(format!("{line} -> #{k}"));
+            if flag("FAKE_CDN_SILENT") > 0 { silence() }
+            if flag("FAKE_CDN_NO") > 0 { return reply(c, 403, "", b"no"); }
             if h2 == "audio-dead.spotifycdn.com" { return reply(c, 403, "", b"no"); }
             if flag("FAKE_CDN_FAIL") > 0 && k == flag("FAKE_CDN_FAIL") { return reply(c, 500, "", b""); }
             let (a, b) = range.strip_prefix("bytes=").unwrap().split_once('-').unwrap();
@@ -328,6 +337,8 @@ fn answer(w: &World, c: &mut TcpStream, method: &str, host: &str, path: &str, qu
             write!(c, "HTTP/1.1 206 X\r\nContent-Length: {}\r\nContent-Range: bytes {a}-{b}/{}\r\n\r\n", b - a + 1, w.file.len())?;
             let ms = flag("FAKE_CDN_SLOW") as u64;
             if flag("FAKE_CDN_CUT") > 0 && k == flag("FAKE_CDN_CUT") { c.write_all(&w.file[a..a + (b - a) / 2])?; let _ = c.shutdown(std::net::Shutdown::Both); return Ok(()); }
+            // So many bytes, and then nothing more although the line stays open.
+            if flag("FAKE_CDN_STALL") > 0 { let n = (flag("FAKE_CDN_STALL") as usize).saturating_sub(a).min(b - a + 1); c.write_all(&w.file[a..a + n])?; if n < b - a + 1 { silence() } return Ok(()); }
             for part in w.file[a..=b].chunks(16384) { c.write_all(part)?; if ms > 0 { std::thread::sleep(Duration::from_millis(ms)) } }
             Ok(())
         }
@@ -385,6 +396,7 @@ fn spclient(w: &World, c: &mut TcpStream, method: &str, path: &str, query: &str,
     }
     if let Some(hexid) = path.strip_prefix("storage-resolve/files/audio/interactive/") {
         w.say(line);
+        if flag("FAKE_ADDRESS_SILENT") > 0 { silence() }
         let _ = FileId::from(&fid(1)[..]);
         if hexid.len() != 40 { return reply(c, 400, "", b""); }
         let mut m = p::storage_resolve::StorageResolveResponse::new();

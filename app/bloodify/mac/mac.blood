@@ -9,7 +9,12 @@ pub shareable extern service MacAny {
     fn textures(w: u64, h: u64, mut out: [u64]) -> i32 = "bl_textures"
     fn texture_free(t: u64) = "bl_texture_free"
     fn give_back() = "bl_give_back"
+    fn step(what: [u8]) = "bl_step"
+    fn pid() -> i32 = "bl_pid"
 }
+
+/// Keeps the last steps on the way to a song, which the journal marks with a plus: what they say is ours, no names, no keys.
+pub layer Trail: librespot.Journal needs { MacAny } { fn note(line: str) { if line.starts_with("+") { MacAny.step(line) } } }
 
 /// What only the window's thread may.
 pub extern service MacWindow {
@@ -18,6 +23,8 @@ pub extern service MacWindow {
     /// While AppKit keeps the thread to itself (an edge of the window is pulled), lets it go on until it needs a round of
     /// ours, and answers 1; otherwise 0.
     fn follow() -> i32 = "bl_follow"
+    /// An edge of the window is being pulled.
+    fn live() -> i32 = "bl_live"
     fn size(mut w: f64, mut h: f64) = "bl_size"
     fn setup(host: u64) -> i32 = "bl_setup"
     fn alone() -> i32 = "bl_alone"
@@ -31,6 +38,8 @@ pub extern service MacWindow {
     fn fullscreen() = "bl_fullscreen"
     fn hide_pointer() = "bl_hide_pointer"
     fn copy_text(s: [u8]) = "bl_copy"
+    /// Copies what helps to find out why nothing plays.
+    fn details(why: [u8]) = "bl_details"
     fn reveal(s: [u8]) = "bl_reveal"
     fn folder() = "bl_folder"
     fn busy(on: i32) = "bl_busy"

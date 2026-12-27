@@ -182,7 +182,7 @@ pub fn State.page(s: State) -> Page {
             Page { hero: PAGE_TOP, head: if s.found.songs.is_empty() { 0.0 } else { 58.0 }, rows: s.row_count(), shelves: if s.found.whole { [] } else { [shelf_height(w, x.cards.len(), false) for x in s.found.shelves] } }
         }
         .Equalizer => Page { hero: 664.0 }
-        .Settings => Page { hero: 1414.0 + s.folders.len().to_f32() * 40.0 }
+        .Settings => Page { hero: 1483.0 + s.folders.len().to_f32() * 40.0 }
         .List(_) => {
             let shelves: Vec<f32> = []
             if s.open_list() is .Some(l) { shelves = [shelf_height(w, x.cards.len(), true) for x in l.shelves] }

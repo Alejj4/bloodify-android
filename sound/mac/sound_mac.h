@@ -43,3 +43,18 @@ void sm_speaker_state(struct sm_speaker *s, uint64_t now_ns, struct sm_speaker_s
 // The callback's work without a device, for tests: `at` is when the first frame would reach it.
 void sm_speaker_pull(struct sm_speaker *s, float *out, size_t samples, uint64_t at_ns);
 void sm_speaker_unplug(struct sm_speaker *s);
+
+struct sm_tap;
+struct sm_tap_state {
+    uint64_t waiting;  // frames taken and not read yet
+    uint64_t quiet_ms; // since a sample other than 0 came, or the most there is when none ever did
+    uint64_t open_ms;  // since it was opened
+    int32_t error;
+    bool open; // the process is there, and its sound comes to us
+};
+
+struct sm_tap *sm_tap_new(int32_t pid, bool mute); // for that process and those below it, when they come
+void sm_tap_free(struct sm_tap *t); // soon: it doesn't wait
+uint64_t sm_tap_read(struct sm_tap *t, float *out, size_t samples); // frames; never waits for sound
+void sm_tap_state(struct sm_tap *t, struct sm_tap_state *out);
+void sm_tap_put(struct sm_tap *t, const float *in, size_t samples); // the callback's work, for tests

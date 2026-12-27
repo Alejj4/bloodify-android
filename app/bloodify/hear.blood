@@ -147,6 +147,11 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
         }
         .Dressed(xs) => for (uri, cover, of) in xs { s.lib.dress(uri, cover, of) }
         .LookTrouble(why) => s.looks.trouble = why
+        .Solo { state, hears } => s.solo_news(state, hears, mut cmds)
+        .SoloKeyBad => {
+            s.solo.state = .NeedsKey
+            s.solo.bad = "That doesn't look like a key. Copy the whole of it."
+        }
     }
 }
 
@@ -158,6 +163,27 @@ priv fn State.list_here(mut s: State, uri: str, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
+/// The music stops on this song, and the window says why until something plays.
+priv fn State.stand_still(mut s: State, refused: Refused, why: str) {
+    s.play.loading = false
+    s.play.on = false
+    s.play.trouble = if refused == .No { why.clone() } else { "Not played" }
+    s.halt = .Some(Halt { refused, why: why.clone() })
+}
+
+/// Whatever holds a song up, it ends in words after this many seconds.
+const WAIT_MOST: u64 = 30
+/// And from this one on the song's line says that it takes long.
+pub const WAIT_LONG: u64 = 3
+
+fn State.waited(mut s: State) {
+    if !s.play.loading { return }
+    s.play.waited += 1
+    if s.play.waited < WAIT_MOST { return }
+    s.orders.push(.Stop)
+    s.stand_still(.No, if s.play.at_ms > 0 { "The rest of this song isn't coming" } else { "It didn't start within $WAIT_MOST seconds" })
+}
+
 pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
     s.stirs += 1
     match t {
@@ -166,6 +192,7 @@ pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
             s.refused = 0
             s.play.loading = false
             s.play.trouble = ""
+            s.halt = .None
         }
         .Followed(k) => {
             // The next song has begun by itself. Should the queue have changed in that very moment, the right one is started.
@@ -181,20 +208,19 @@ pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
         .Ended(k) => if k == s.playing { s.skip(false, mut cmds) }
         // What was made ready ahead could not be: nobody has asked for it yet.
         .Failed { ticket, .. } if ticket == 0 => {}
-        .Failed { ticket, why, passing } => {
+        .Failed { ticket, why, passing, refused } => {
             if ticket == s.playing {
                 s.play.loading = false
-                if passing {
-                    // The network: the song stays, and Play tries again.
-                    s.play.on = false
-                    s.play.trouble = why.clone()
-                } else {
+                // The network, or no key for this account: the song stays, and Play tries again.
+                if passing || refused != .No { s.stand_still(refused, why) } else {
                     // A list where nothing plays isn't tried to its end.
                     s.refused += 1
-                    s.say(if s.refused < 5 { why } else { "None of the next songs would play" }, .Grave, mut cmds)
-                    if s.refused < 5 { s.skip(true, mut cmds) } else {
+                    if s.refused < 5 {
+                        s.say(why, .Grave, mut cmds)
+                        s.skip(true, mut cmds)
+                    } else {
                         s.refused = 0
-                        s.play.on = false
+                        s.stand_still(.No, "None of the next songs would play. $why")
                     }
                 }
             } else if s.ready is .Some((r, _)) && r == ticket { s.ready = .None }
@@ -204,6 +230,11 @@ pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
             s.say("Paused: the headphones are gone", .Plain, mut cmds)
         }
         .Primed => {}
-        .Thin(on) => s.play.loading = on && s.play.on
+        .Elsewhere(on) => s.play.on = on
+        .Thin(on) => {
+            let is = on && s.play.on
+            if is && !s.play.loading { s.play.waited = 0 }
+            s.play.loading = is
+        }
     }
 }

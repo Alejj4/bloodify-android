@@ -377,8 +377,9 @@ fn note_told(x: bloodify.Told) needs { EngineLog } {
         .Started { ticket, ms } => "playing ${named(ticket)} has its first samples after $ms ms"
         .Followed(k) => "playing ${named(k)} followed by itself"
         .Ended(k) => "playing ${named(k)} is over"
-        .Failed { ticket, why, passing } => "playing ${named(ticket)} failed${if passing { " for now" } else { "" }}: $why"
+        .Failed { ticket, why, passing, .. } => "playing ${named(ticket)} failed${if passing { " for now" } else { "" }}: $why"
         .Unplugged => "the output is gone: paused"
+        .Elsewhere(on) => if on { "played on elsewhere" } else { "paused elsewhere" }
         .Primed => "the last song waits ready"
         .Thin(on) => if on { "the song doesn't come fast enough" } else { "the song comes again" }
     })
