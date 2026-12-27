@@ -16,14 +16,14 @@ It is written in [Blood](https://blood-lang.org), including the Spotify connecti
 
 ## Install
 
-1. Download `Bloodify-0.1.0-arm64.zip`, unpack it and move Bloodify to Applications.
+1. Download [`Bloodify-0.1.0-arm64.dmg`](https://github.com/awesamarth/bloodify/releases/latest), open it and drag Bloodify to Applications. (There is a zip too.)
 2. Open it. macOS says that it could not verify the app: it is not notarized by Apple. Click **Done**.
 3. Open **System Settings › Privacy & Security**, scroll down to Security, and click **Open Anyway** next to Bloodify. Confirm with your password or Touch ID.
 4. Open Bloodify again and click **Sign in with Spotify**. The sign-in happens in your browser, on Spotify's own page.
 
 From then on it opens like any other app. After an update, macOS will ask for step 3 again, and once whether Bloodify may use its entry in your Keychain. Choose **Always Allow**.
 
-To check the download: `shasum -a 256 -c Bloodify-0.1.0-arm64.zip.sha256`
+To check the download: `shasum -a 256 -c Bloodify-0.1.0-arm64.dmg.sha256`
 
 ## What it does
 
