@@ -492,7 +492,7 @@ priv fn State.total(s: State) -> u64 { if s.song_now() is .Some(x) { x.ms } else
 /// Tells the visuals' thread what it needs to know when it changes.
 priv fn Lines.follow(mut l: Lines, mut s: State, look: Look, screen: std.sync.Channel<ToScreen>, quiet: bool) needs { MacWindow } {
     // The visual keeps its pixels until the edge is let go.
-    let size: (u64, u64) = if s.stage && l.pulled && l.size.0 != 0 { l.size } else if s.stage { ((s.w * s.scale * s.zoom).to_u64(), (s.h * s.scale * s.zoom).to_u64()) } else { (0, 0) }
+    let size: (u64, u64) = if s.stage && l.pulled && l.size.0 != 0 { l.size } else if s.stage { ((s.w * s.scale * s.zoom + 0.5).to_u64(), (s.h * s.scale * s.zoom + 0.5).to_u64()) } else { (0, 0) }
     if size != l.size {
         l.size = size
         let _ = screen.try_send(if s.stage { .On { w: size.0, h: size.1, look: if s.looks.at < s.looks.all.len() { s.looks.all[s.looks.at].id.clone() } else { s.look_wanted.clone() } } } else { .Off })

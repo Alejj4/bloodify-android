@@ -883,6 +883,8 @@ priv fn Run.sticking(mut r: Run, ms: u64, s: bloodify.State) -> bool needs { Han
             r.says("find brings its field into view", s.filtering && s.off() < 230.0, "${s.off()}")
             Hand.save("/tmp/bloodify-tests/stuck-find.png")
         }
+        10 => Hand.key("a", 0, 0)
+        11 => r.says("and what is typed goes into it", s.filter == "a", s.filter)
         _ => return false
     }
     true
