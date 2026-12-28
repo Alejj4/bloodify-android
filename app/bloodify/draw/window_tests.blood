@@ -498,3 +498,38 @@ test "a cover opens in the folded sidebar and in the grid of small ones, and its
         assert r.s.place.key() == uri
     }
 }
+
+test "the song's place is told on after an order that goes to both players" {
+    let solo: std.sync.Channel<ToSolo> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move solo)
+    let library: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move library)
+    let deck: std.sync.Channel<ToPlayer> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move deck)
+    let chores: std.sync.Channel<Chore> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move chores)
+    let (hands, sent) = (Hands.new(), 0u64)
+    let s = State { playing: 7 }
+    s.solo.on = true
+    s.solo.now = true
+    s.orders.push(.Volume(0.5))
+    s.for_solo(solo, mut sent)
+    hands.pass(mut s, library, deck, chores)
+    let last: u64 = 0
+    while std.Result.ok(solo.try_recv()) is .Some(m) { if m is .Player(.Order { nth, .. }) { last = nth } }
+    assert last > 0
+    s.place_told(Now { ticket: 7, ms: 9000, playing: true, nth: last }, sent, 0)
+    assert s.play.at_ms == 9000
+}
+
+test "a song that Soloist begins stays mute" {
+    let solo: std.sync.Channel<ToSolo> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move solo)
+    let (s, sent) = (State { playing: 7, muted: true }, 0u64)
+    s.solo.on = true
+    s.orders.push(.Play { ticket: 7, uri: "spotify:track:x", from_ms: 0, paused: false })
+    s.for_solo(solo, mut sent)
+    let loud: f32 = -1.0
+    while std.Result.ok(solo.try_recv()) is .Some(m) { if m is .Player(.Order { o: .Volume(x), .. }) { loud = x } }
+    assert loud == 0.0
+}
