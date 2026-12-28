@@ -3,10 +3,14 @@
 namespace bloodify
 
 @derive(Eq)
-pub enum Place { Home, Search, List(str), Settings, Equalizer }
+pub enum Place {
+    Home, Search, List(str), Settings, Equalizer
+    /// All of one shelf of a list's page: an artist's albums, say.
+    Shelf { of: str, name: str }
+}
 
 pub fn Place.key(p: Place) -> str {
-    match p { .Home => "home", .Search => "search", .Settings => "settings", .Equalizer => "equalizer", .List(u) => u.clone() }
+    match p { .Home => "home", .Search => "search", .Settings => "settings", .Equalizer => "equalizer", .List(u) => u.clone(), .Shelf { of, name } => "shelf|$of|$name" }
 }
 
 @derive(Copy, Eq)
@@ -34,6 +38,8 @@ pub enum Msg {
     HaltWhy
     HaltDetails
     HaltAccount
+    /// Bloodify came to the front again.
+    CameBack
     SoloOpen
     SoloClose
     /// The one button of the step that shows.
@@ -119,6 +125,10 @@ pub enum Msg {
     EqBand { band: u64, db: f32 }
     EqPreset(u64)
     Palette
+    /// All of an artist's popular songs, or the first five.
+    Popular
+    /// Every key, or away with them.
+    AllKeys
     PaletteText(str)
     PaletteMove(bool)
     PalettePick(u64)
@@ -215,6 +225,8 @@ pub enum Dialog {
     Make { name: str, songs: Vec<u32> }
     Words { list: str, name: str, about: str }
     Delete { list: str, name: str }
+    /// Every key.
+    Keys
 }
 
 pub struct Palette {
@@ -321,16 +333,17 @@ pub struct SoloView {
     pub rekey: bool = false
     pub text: str = ""
     pub bad: str = ""
+    /// The key came from the clipboard.
+    pub found: bool = false
     /// Seconds that the person has been at the step with Spotify's app.
     pub waited: u64 = 0
     /// The song that plays now is Soloist's.
     pub now: bool = false
 }
-@derive(Copy, Eq, Show) pub enum SoloStep { What, Key, Fetch, Pair, Hear, Done, Bad }
+@derive(Copy, Eq, Show) pub enum SoloStep { Key, Fetch, Pair, Hear, Done, Bad }
 
 pub fn State.solo_step(s: State) -> SoloStep {
-    if !s.solo.begun { return .What }
-    if s.solo.rekey { return .Key }
+    if !s.solo.begun || s.solo.rekey { return .Key }
     match s.solo.state {
         .NeedsKey | .BadKey => .Key
         .Failed(_) => .Bad
@@ -341,7 +354,9 @@ pub fn State.solo_step(s: State) -> SoloStep {
 }
 
 /// Why the music stands still. It stays until it is put away or a song plays.
-pub struct Halt { pub refused: Refused, pub why: str = "", pub copied: bool = false }
+pub struct Halt { pub refused: Refused, pub why: str = "", pub copied: bool = false,
+    /// Found out before anything was played.
+    pub early: bool = false }
 
 /// A visual to choose. `sliders` are as its file has them.
 pub struct Looks {
@@ -372,6 +387,10 @@ pub struct State {
     pub no_entry: str = ""
     pub offline: bool = false
     pub place: Place = .Home
+    /// How many songs of the artist whose page is open are liked.
+    pub liked_here: u64 = 0
+    /// Whether all of an artist's popular songs show, or the first five.
+    pub popular_all: bool = false
     pub back: Vec<Place> = []
     /// The lists that were opened, the last one last, each once.
     pub seen: Vec<str> = []
@@ -456,6 +475,11 @@ pub struct State {
     pub toasts: Vec<Toast> = []
     pub halt: Option<Halt> = .None
     pub solo: SoloView = SoloView {}
+    /// Of the account that gets song keys, and of the one that was told it gets none: a number made of its name.
+    pub keys_for: u64 = 0
+    pub told_for: u64 = 0
+    /// What is known of the page's list before it is read: its name and picture, from where it was opened.
+    pub early: Option<List> = .None
     /// For Soloist's thread.
     pub solo_asks: Vec<ToSolo> = []
     pub undos: Vec<Done> = []
@@ -514,12 +538,16 @@ pub enum Ask {
     Dress(Vec<str>)
     Home
     List(str)
+    /// More of an artist's shelf than their page asks for.
+    Shelf { of: str, name: str }
     Find { text: str }
     Words(str)
     Change { ticket: u64, edit: Edit, songs: Vec<str> }
     TakeBack { ticket: u64, of: u64 }
     Folders(Vec<str>)
     Radio(str)
+    /// Whether Spotify gives this account song keys, when there is nothing else to do.
+    TryKeys
     /// How much the kept songs take, after clearing them or not.
     Kept { clear: bool }
     /// In which of the person's playlists these songs are.
@@ -540,6 +568,7 @@ pub enum News {
     List { list: List, songs: Vec<Song> }
     More { uri: str, rows: Vec<Row>, songs: Vec<Song> }
     ListFailed { uri: str, why: str }
+    Shelf { of: str, shelf: Shelf }
     Home { recent: Vec<Card>, shelves: Vec<Shelf> }
     Found { text: str, songs: Vec<Song>, shelves: Vec<Shelf>, trouble: str }
     Words { uri: str, words: Words }
@@ -554,6 +583,7 @@ pub enum News {
     Where { ticket: u64, lists: Vec<(str, Vec<u64>, i64)>, done: bool }
     Looks(Vec<LookInfo>)
     LookTrouble(str)
+    KeysGiven(bool)
     Solo { state: SoloState, hears: Hears }
     SoloKeyBad
     /// The made-up library, whole.
@@ -593,4 +623,6 @@ pub enum Order {
 
 /// For macOS.
 @derive(Eq)
-pub enum Wish { Fullscreen, Copy(str), Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details }
+pub enum Wish { Fullscreen, Copy(str), Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details,
+    /// The clipboard is looked at once, for a key.
+    PasteKey, WatchKey }

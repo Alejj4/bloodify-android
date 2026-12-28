@@ -145,12 +145,16 @@ fn big_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: (move 
 }
 
 fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
+    if d is .Keys {
+        draw_keys(mut v, s)
+        return
+    }
     draw_behind(mut v, 0.72)
     let w: f32 = 420.0
-    let h: f32 = match d { .Make { .. } => 190.0, .Words { .. } => 244.0, .Delete { .. } => 180.0 }
+    let h: f32 = match d { .Make { .. } => 190.0, .Words { .. } => 244.0, .Delete { .. } => 180.0, .Keys => 0.0 }
     float(mut v, "dialog", (s.w - w) * 0.5, (s.h - h) * 0.4, w, h) { v =>
         v.col("in", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(24.0) }) { v =>
-            let (title, ok): (str, str) = match d { .Make { .. } => ("New playlist", "Create"), .Words { .. } => ("Edit details", "Save"), .Delete { name, .. } => ("Delete $name?", "Delete") }
+            let (title, ok): (str, str) = match d { .Make { .. } => ("New playlist", "Create"), .Words { .. } => ("Edit details", "Save"), .Delete { name, .. } => ("Delete $name?", "Delete"), .Keys => ("", "") }
             line(mut v, "t", title, .Fill, type_of(21.0, BOLD, TEXT))
             v.describe_heading()
             match d {
@@ -160,6 +164,7 @@ fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
                     big_field(mut v, "about", "A few words about it", about) { move t => .DialogAbout(t) }
                 }
                 .Delete { .. } => v.text("a", "It leaves your library. Undo brings it back.", v.style(type_of(14.5, REGULAR, DIM)))
+                .Keys => {}
             }
             v.row("deeds", ui.Box { h: .Fill, gap: 10.0, align: .End, justify: .End }) { v =>
                 pill(mut v, "no", "Cancel", "", false, .Close)
@@ -169,10 +174,40 @@ fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
     }
 }
 
+/// Every key, in two columns.
+fn draw_keys(mut v: ui.View<Msg>, s: State) {
+    draw_behind(mut v, 0.72)
+    let keys = all_keys(s)
+    let half = (keys.len() + 1) / 2
+    let w: f32 = std.f32.min(780.0, s.w - 40.0)
+    let h = 24.0 + 40.0 + 14.0 + half.to_f32() * 36.0 + 20.0
+    float(mut v, "keys", (s.w - w) * 0.5, std.f32.max((s.h - h) * 0.4, 8.0), w, h) { v =>
+        v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: 24.0, right: 24.0, bottom: 20.0 } }) { v =>
+            v.row("head", ui.Box { h: px(40.0), align: .Center }) { v =>
+                line(mut v, "t", "Keyboard shortcuts", .Fill, type_of(21.0, BOLD, TEXT))
+                v.describe_heading()
+                icon(mut v, s.way(), "x", "xmark", "Close", 32.0, 12.0, DIM, .Close)
+            }
+            v.spacer("g", .Fill, px(14.0))
+            v.row("cols", ui.Box { h: .Fill, gap: 28.0 }) { v =>
+                for c in 0u64..2 { v.col_ix(c, ui.Box { w: .Fill, h: .Fill }) { v =>
+                    for i in c * half..std.num.min((c + 1) * half, keys.len()) {
+                        v.row_at("key", i, ui.Box { h: px(36.0), gap: 14.0, align: .Center }) { v =>
+                            line(mut v, "k", keys[i].0, px(116.0), type_of(14.5, HALF, TEXT))
+                            line(mut v, "t", keys[i].1, .Fill, type_of(14.5, REGULAR, DIM))
+                        }
+                    }
+                } }
+            }
+        }
+    }
+}
+
 /// Why the music stands still, above the bar until it is put away or something plays.
 fn draw_halt(mut v: ui.View<Msg>, s: State, h: Halt) {
     let no = h.refused != .No
     let (title, text): (str, str) = match h.refused {
+        .Account if h.early => ("Spotify doesn't let this account play here", "You can still play everything through Spotify's own small player. It takes a minute to set up.")
         .Account => ("Spotify won't let this account play here", "Spotify is closing the way Bloodify gets songs, for more and more accounts. Your library and your own files still work.")
         .Now => ("Spotify is refusing songs right now", "It gave them earlier, so this may pass. Your library and your own files still work.")
         .No => ("This song doesn't play", if h.why.ends_with(".") { h.why.clone() } else { "${h.why}." })
@@ -190,8 +225,8 @@ fn draw_halt(mut v: ui.View<Msg>, s: State, h: Halt) {
             v.spacer("g20", .Fill, px(20.0))
             v.row("deeds", ui.Box { h: px(36.0), gap: 10.0 }) { v =>
                 let solo = no && !s.in_panel && !s.solo.on
-                if solo { pill(mut v, "solo", "Play through Spotify's player", "", true, if s.solo.done { .SoloUse(true) } else { .SoloOpen }) }
-                pill(mut v, "again", "Try again", "", !solo, .HaltAgain)
+                if solo { pill(mut v, "solo", if h.early { "Set it up" } else { "Play through Spotify's player" }, "", true, if s.solo.done { .SoloUse(true) } else { .SoloOpen }) }
+                if h.early { pill(mut v, "later", "Not now", "", false, .HaltClose) } else { pill(mut v, "again", "Try again", "", !solo, .HaltAgain) }
                 if no && !solo { pill(mut v, "who", "Use another account", "", false, .HaltAccount) }
             }
             v.spacer("g14", .Fill, px(14.0))

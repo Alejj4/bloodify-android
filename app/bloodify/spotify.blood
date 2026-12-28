@@ -40,13 +40,21 @@ struct Desk {
     held: Map<str, Held> = Map.new()
     where: Option<Search> = .None
     offline: bool = false
+    /// Whether it is still to be found out if this account gets song keys: the songs asked for, how many Spotify refused, and
+    /// since when an answer is due.
+    trying: bool = false
+    /// The wide pictures of artists.
+    banners: Map<str, str> = Map.new()
+    tried: Vec<str> = []
+    refusals: u64 = 0
+    try_since: u64 = 0
 }
 
 /// What a playlist holds, as numbers made of its songs' addresses; `day` is when something was last added.
 priv struct Held { revision: Vec<u8>, songs: Set<u64>, day: i64 }
 /// A question that is being answered, playlist by playlist.
 priv struct Search { ticket: u64, songs: Vec<str>, left: Vec<str> }
-priv fn number_of(uri: str) -> u64 {
+fn number_of(uri: str) -> u64 {
     let h: u64 = 0xcbf29ce484222325
     for i in 0..uri.len() { h = (h ^ uri.byte(i).to_u64()).wrapping_mul(0x100000001b3) }
     h
@@ -239,6 +247,10 @@ priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channe
             wake()
             continue
         }
+        if d.trying {
+            d.try_keys(mut s, news)
+            if news.len() > 0 { wake() }
+        }
         // Nothing else to do: what each playlist holds is read before anybody asks.
         if d.own.len() > 0 && d.held.len() < d.own.len() {
             let next = d.own.find_index({ p => !d.held.contains(p.uri.text()) })
@@ -252,6 +264,46 @@ priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channe
         if m is .Err(.Closed) { return .Quit }
         if move std.Result.ok(move m) is .Some(x) { d.pending.push(x) }
     }
+}
+
+/// Finds out before anything is played whether Spotify gives this account song keys: two songs refused is a no, and only
+/// that. No answer, or any other, says nothing, and the next start looks again.
+priv fn Desk.try_keys(mut d: Desk, mut s: librespot.Session, news: std.sync.Channel<News>) needs { librespot.World } {
+    let told = s.key_told()
+    if told is .Given {
+        d.trying = false
+        let _ = news.try_send(.KeysGiven(true))
+        return
+    }
+    if d.try_since > 0 {
+        if told is .Open {
+            if std.sys.Clock.now() - d.try_since > 6_000_000_000 { d.trying = false }
+            return
+        }
+        d.try_since = 0
+        if told is .Refused { d.refusals += 1 } else { d.trying = false }
+    }
+    if d.refusals > 1 {
+        d.trying = false
+        s.expect_refusals()
+        let _ = news.try_send(.KeysGiven(false))
+    }
+    if !d.trying { return }
+    let next = ""
+    for u in d.songs.keys_view() { if u.starts_with("spotify:track:") && !d.tried.contains(u) && d.songs.get_view(u) is .Some(x) && x.blocked.is_empty() {
+        next = u.clone()
+        break
+    } }
+    if next.is_empty() { return }
+    d.tried.push(next.clone())
+    try {
+        s.try_key(librespot.Uri.parse(next)?)?
+        d.try_since = std.sys.Clock.now()
+    } catch { e => {
+        passed_over(e)
+        // One that isn't to be had here says nothing about the others.
+        if !(e is .NotAvailable { .. } | .NotFound { .. }) || d.tried.len() > 4 { d.trying = false }
+    } }
 }
 
 /// What to do next: songs for the player first, then changes and questions in their order. Of several searches only the last.
@@ -275,6 +327,10 @@ priv fn Desk.run(mut d: Desk, mut s: librespot.Session, e: Errand, deck: std.syn
     match e {
         .Open(uri) => {
             let out: ToPlayer = try { .Opened { uri: uri.clone(), song: s.song(librespot.Uri.parse(uri)?)? } } catch { x => {
+                if x is .KeyRefused && !s.gave_keys() && !d.tried.contains(uri) {
+                    d.tried.push(uri.clone())
+                    d.refusals += 1
+                }
                 let refused: Refused = if x is .KeyRefused { if s.gave_keys() { .Now } else { .Account } } else { .No }
                 .NotOpened { uri: uri.clone(), why: say_error(x), passing: x.is_passing(), refused }
             } }
@@ -458,9 +514,15 @@ priv fn Desk.answer(mut d: Desk, mut s: librespot.Session, a: Ask, news: std.syn
         .Home => d.home(mut s, news)
         .List(uri) => {
             let real = d.names.get_cloned(uri) ?? uri.clone()
-            if real.starts_with("bloodify:new:") || real == LOCAL { return }
+            if real.starts_with("bloodify:new:") || real == LOCAL || real.starts_with(LIKED_BY) { return }
             try { d.list(mut s, real, news)? } catch { e => { let _ = news.try_send(.ListFailed { uri: uri.clone(), why: say_error(e) }) } }
         }
+        .Shelf { of, name } => try {
+            let a = s.artist(librespot.Uri.parse(of)?)?
+            let us = match name { "Albums" => a.albums, "Singles and EPs" => a.singles, "Appears on" => a.appears_on, _ => return }
+            let cards = Desk.album_cards(mut s, us, 400)
+            if !cards.is_empty() { let _ = news.try_send(.Shelf { of: of.clone(), shelf: Shelf { name: name.clone(), cards } }) }
+        } catch { e => passed_over(e) }
         .Find { text } => {
             let out: News = try {
                 let f = s.find(text)?
@@ -486,6 +548,7 @@ priv fn Desk.answer(mut d: Desk, mut s: librespot.Session, a: Ask, news: std.syn
         .Change { ticket, edit, songs } => d.change(mut s, ticket, edit, songs, news)
         .TakeBack { ticket, of } => d.take_back(mut s, ticket, of, news)
         .Kept { clear } => tell_kept(clear, news)
+        .TryKeys => d.trying = true
         .Where { ticket, songs } => d.where = .Some(Search { ticket, songs: songs.clone(), left: [p.uri.text() for p in d.own] })
         .SignIn | .SignOut | .Folders(_) | .Radio(_) => {}
     }
@@ -661,6 +724,9 @@ priv fn Desk.home(mut d: Desk, mut s: librespot.Session, news: std.sync.Channel<
     } catch { e => passed_over(e) }
 }
 
+/// So many albums of a kind an artist's page asks for; the rest once all of them are wanted.
+pub const ON_PAGE: u64 = 40
+
 priv fn Desk.album_cards(mut s: librespot.Session, uris: Vec<librespot.Uri>, most: u64) -> Vec<Card> needs { librespot.World } {
     let some = uris.slice(0, std.num.min(most, uris.len()))
     if some.is_empty() { return [] }
@@ -730,8 +796,12 @@ priv fn Desk.list(mut d: Desk, mut s: librespot.Session, uri: str, news: std.syn
             let l = List { uri: uri.clone(), name: a.name.clone(), cover: best_cover(a.covers) }
             let shelves: Vec<Shelf> = []
             d.show(mut s, l.clone(), rows, news)?
+            // One picture an artist, for as long as Bloodify runs.
+            l.banner = d.banners.get_cloned(uri) ?? s.banner(u)
+            if l.banner.is_empty() { l.banner = "none" } else { d.banners.insert(uri.clone(), l.banner.clone()) }
+            d.show(mut s, l.clone(), rows, news)?
             for (name, us) in [("Albums", a.albums), ("Singles and EPs", a.singles), ("Appears on", a.appears_on)] {
-                let cards = Desk.album_cards(mut s, us, 40)
+                let cards = Desk.album_cards(mut s, us, ON_PAGE)
                 if !cards.is_empty() { shelves.push(Shelf { name: name.clone(), cards }) }
             }
             let like = try { [card_of(c) for c in s.related(u)?] } catch { e => {

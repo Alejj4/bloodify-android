@@ -53,6 +53,12 @@ pub linear struct Look {
     pub title: f32
     /// Pixels of the screen to a point, with the zoom.
     pub k: f32 = 2.0
+    /// How far the page's picture has come out, and since when; 1 and 0 when nothing fades.
+    pub fade: f32 = 1.0
+    pub fade_since: u64 = 0
+    /// The same of an artist's wide picture.
+    pub wide: f32 = 1.0
+    pub wide_since: u64 = 0
 }
 fn Look.way(l: Look) -> Way { Way { still: false, k: l.k } }
 
@@ -96,7 +102,7 @@ fn bits(x: f32) -> u64 { std.f32.to_bits(x).to_u64() }
 /// What any part of the window may depend on. Everything that is done or told counts in `stirs`; what is left out there is
 /// here, or drawn apart from the parts that are replayed.
 fn State.window_stamp(s: State, look: Look) -> Vec<u64> {
-    [if s.rolling { s.roll * 2 + 1 } else { 0 }, (s.today_ms / 3_600_000).to_u64(), bits(look.k), s.stirs, s.lib.rev, s.browse_rev, look.covers.rev, s.playing, if s.play.on { 1 } else { 0 }, if s.play.loading { 1 } else { 0 }, bits(s.w), bits(s.h)]
+    [if s.rolling { s.roll * 2 + 1 } else { 0 }, (s.today_ms / 3_600_000).to_u64(), bits(look.k), s.stirs, s.lib.rev, s.browse_rev, look.covers.rev, bits(look.fade), bits(look.wide), s.playing, if s.play.on { 1 } else { 0 }, if s.play.loading { 1 } else { 0 }, bits(s.w), bits(s.h)]
 }
 
 /// Whether parts of the window may be replayed: not while something is dragged, or a field is written in.

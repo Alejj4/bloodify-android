@@ -25,6 +25,8 @@ pub fn State.news(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
 priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
     match move n {
         .SignedIn { name } => {
+            let of = number_of(name)
+            if !s.in_panel && !s.solo.done && s.keys_for != of && s.told_for != of { s.asks.push(.TryKeys) }
             s.who = .In { name }
             s.want_words()
             s.guest = false
@@ -35,6 +37,8 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             // Songs of this Mac stay: they are read again.
             s.asks.push(.Folders(s.folders.clone()))
             s.who = .Out
+            s.keys_for = 0
+            s.told_for = 0
             s.orders.push(.Stop)
             s.play = Play {}
             s.queue = Queue {}
@@ -70,17 +74,23 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
         .List { list, songs: xs } => {
             let uri = list.uri.clone()
             list.rows = s.settle_rows(list.rows, xs)
+            // The shelves come after the songs: until then the ones from before stand.
+            if list.shelves.is_empty() && s.lib.list(uri) is .Some(o) { list.shelves = o.shelves.clone() }
+            if list.banner.is_empty() && s.lib.list(uri) is .Some(o) { list.banner = o.banner.clone() }
             s.lib.fresh(list)
             if s.no_list == uri { s.no_list = "" }
+            if uri == LIKED || uri == s.place.key() { s.liked_fresh() }
             s.list_here(uri, mut cmds)
         }
         .More { uri, rows, songs: xs } => {
             let new = s.settle_rows(rows, xs)
             s.lib.more(uri, new)
+            if uri == LIKED { s.liked_fresh() }
             // What plays from this list goes on into its new rows.
             if s.queue.from == uri { s.queue.lengthen([r.song for r in new]) }
             s.list_here(uri, mut cmds)
         }
+        .Shelf { of, shelf } => s.lib.shelved(of, shelf)
         .ListFailed { uri, why } => {
             if s.when_here is .Some((u, _)) && u == uri { s.when_here = .None }
             if !uri.is_empty() && s.place.key() == uri && s.lib.list(uri) is .None {
@@ -147,6 +157,9 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
         }
         .Dressed(xs) => for (uri, cover, of) in xs { s.lib.dress(uri, cover, of) }
         .LookTrouble(why) => s.looks.trouble = why
+        .KeysGiven(yes) => if s.who is .In { name } {
+            if yes { s.keys_for = number_of(name) } else if !s.play.on && !s.solo.done && !s.solo.open && (s.halt is .None) { s.halt = .Some(Halt { refused: .Account, early: true }) }
+        }
         .Solo { state, hears } => s.solo_news(state, hears, mut cmds)
         .SoloKeyBad => {
             s.solo.state = .NeedsKey

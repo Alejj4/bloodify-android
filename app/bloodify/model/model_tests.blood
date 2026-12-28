@@ -117,6 +117,17 @@ test "back in a song of the list before, shuffle keeps every song of the list th
     }
 }
 
+test "back in a song of the list before, shuffle off goes on where this list was started" {
+    let q = Queue {}
+    q.start("a", "A", [0, 1, 2, 3, 4], .Some(3))
+    q.start("b", "B", [10, 11, 12, 13, 14, 15], .Some(2))
+    let _ = q.back()
+    q.set_shuffle(true)
+    assert q.rest.len() == 6
+    q.set_shuffle(false)
+    assert [e.song for e in q.rest] == [12, 13, 14, 15]
+}
+
 test "back in the same list, shuffle off goes on where the song stands" {
     let q = Queue {}
     let songs = [i.to_u32() for i in 0u64..20]

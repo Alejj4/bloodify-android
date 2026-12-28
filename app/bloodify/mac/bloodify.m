@@ -499,6 +499,9 @@ void bl_size(double *w, double *h) {
     *w = s.width; *h = s.height;
 }
 
+// How many copies the clipboard had seen when the person went to get a key; -1 while nobody does.
+static NSInteger g_copies = -1;
+
 int32_t bl_setup(uint64_t host) {
     @autoreleasepool {
         atomic_store(&g_host, host);
@@ -522,8 +525,15 @@ int32_t bl_setup(uint64_t host) {
             [g_window setFrameAutosaveName:@"Bloodify"];
         }
         [NSNotificationCenter.defaultCenter addObserver:g_menu selector:@selector(seen:) name:NSWindowDidChangeOcclusionStateNotification object:g_window];
+        [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *x) { (void)x; if (g_copies >= 0) say(41, 0); }];
         class_replaceMethod([(NSObject *)g_window.delegate class], @selector(windowShouldClose:), (IMP)put_away, "c@:@");
         class_replaceMethod([(NSObject *)NSApp.delegate class], @selector(applicationShouldHandleReopen:hasVisibleWindows:), (IMP)bring_back, "c@:@c");
+        // The two buttons on the side of a mouse: back and forward.
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskOtherMouseDown handler:^NSEvent *(NSEvent *e) {
+            if (e.window != g_window || (e.buttonNumber != 3 && e.buttonNumber != 4)) return e;
+            say(e.buttonNumber == 3 ? 42 : 43, 0);
+            return nil;
+        }];
         follow_appkit();
         build_menus();
         if (!bl_testing) { take_media_keys(); bl_hear_others(pause_for_others); }
@@ -566,6 +576,29 @@ void bl_copy(const uint8_t *s, uint64_t n) {
     [NSPasteboard.generalPasteboard clearContents];
     [NSPasteboard.generalPasteboard setString:str(s, n) forType:NSPasteboardTypeString];
 }
+int32_t bl_still(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+
+// ---- a key from the clipboard
+//
+// Since macOS 15.4 a program that reads the clipboard by itself makes macOS ask the person. The count of copies may be looked
+// at without that: so nothing is read unless something was copied after they went to get a key, and then once.
+// A test has a board of its own.
+static NSPasteboard *board(void) { return bl_testing ? [NSPasteboard pasteboardWithName:@"bloodify-test"] : NSPasteboard.generalPasteboard; }
+void bl_key_watch(void) { g_copies = board().changeCount; }
+uint64_t bl_key_copied(uint8_t *out, uint64_t n) {
+    NSPasteboard *b = board();
+    if (g_copies < 0 || b.changeCount == g_copies) return 0;
+    g_copies = b.changeCount;
+    if (@available(macOS 15.4, *)) if (b.accessBehavior == NSPasteboardAccessBehaviorAlwaysDeny) return 0;
+    if (![b availableTypeFromArray:@[NSPasteboardTypeString]]) return 0;
+    NSString *t = [[b stringForType:NSPasteboardTypeString] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!t || [t rangeOfString:@"^spak_[A-Za-z0-9_.~+/=-]{12,400}$" options:NSRegularExpressionSearch].location == NSNotFound) return 0;
+    NSData *d = [t dataUsingEncoding:NSUTF8StringEncoding];
+    if (d.length > n) return 0;
+    memcpy(out, d.bytes, d.length);
+    return d.length;
+}
+
 int32_t bl_pid(void) { return getpid(); }
 
 // The last steps on the way to a song, and when: any thread may tell one.

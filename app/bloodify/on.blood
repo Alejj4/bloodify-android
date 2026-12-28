@@ -279,6 +279,12 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.palette_find("")
             cmds.focus(ui.key("window").child("palette").child("panel").child("in").child("ask").child("q"))
         }
+        .Popular => s.popular_all = !s.popular_all
+        .AllKeys => {
+            let open = s.dialog is .Some(.Keys)
+            s.close_all()
+            if !open { s.dialog = .Some(.Keys) }
+        }
         .PaletteText(t) => s.palette_find(t)
         .PaletteMove(down) => if s.palette is .Some(p) {
             let n = p.found.len()
@@ -309,7 +315,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .FilterOpen => if s.open_list() is .Some(_) {
             s.filtering = true
             // Its field stands above the list: it comes into view, with as many rows as possible.
-            s.scroll_to(std.f32.min(s.off(), HERO - TOP_H - 104.0))
+            s.scroll_to(std.f32.min(s.off(), s.hero_h() - TOP_H - 104.0))
             cmds.focus(ui.key("window").child("all").child("up").child("main").child("page").child("head").child("hero").child("deeds").child("filter").child("f"))
         } else { s.happen(.Go(.Search), mut cmds) }
         .SortBy(col) => if s.place is .List(u) {
@@ -337,7 +343,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Close => {
             if s.side_menu { s.side_menu = false } else if s.menu is .Some(_) || s.palette is .Some(_) || s.dialog is .Some(_) || s.adder is .Some(_) { s.close_all() }
             else if s.solo.open { s.solo_on_(.SoloClose, mut cmds) }
-            else if s.halt is .Some(_) { s.halt = .None }
+            else if s.halt is .Some(_) { s.happen(.HaltClose, mut cmds) }
             else if s.side_find { s.happen(.SideFind(false), mut cmds) }
             else if s.eq_open { s.eq_open = false }
             else if s.stage { if s.stage_settings { s.stage_settings = false } else { s.stage = false } }
@@ -388,7 +394,12 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.play.trouble.is_empty() { return }
             s.toggle(mut cmds)
         }
-        .HaltClose => s.halt = .None
+        .HaltClose => {
+            // Said once, it isn't said at every start.
+            if s.halt is .Some(h) && h.early && s.who is .In { name } { s.told_for = number_of(name) }
+            s.halt = .None
+        }
+        .CameBack => if s.solo.open && s.solo_step() == .Key && s.solo.text.is_empty() { s.wishes.push(.PasteKey) }
         .HaltWhy => s.wishes.push(.Browse("https://github.com/awesamarth/bloodify#some-accounts-cannot-play"))
         .HaltDetails => {
             s.wishes.push(.Details)
@@ -454,6 +465,18 @@ pub fn State.go(mut s: State, move p: Place) {
     s.show(p)
 }
 
+/// Name and picture of a list, from whatever names it on the window: the sidebar, a card, what was found.
+priv fn State.known_of(s: State, uri: str) -> Option<List> {
+    for x in s.lib.side { if x.uri == uri { return .Some(List { uri: uri.clone(), name: x.name.clone(), cover: x.cover.clone() }) } }
+    for c in s.recent { if c.uri == uri { return .Some(List { uri: uri.clone(), name: c.name.clone(), cover: c.cover.clone() }) } }
+    let all = s.home.clone()
+    for f in s.found.shelves { all.push(f.clone()) }
+    if s.open_list() is .Some(l) { for f in l.shelves { all.push(f.clone()) } }
+    if s.open_shelf() is .Some(f) { all.push(f.to_owned()) }
+    for f in all { for c in f.cards { if c.uri == uri { return .Some(List { uri: uri.clone(), name: c.name.clone(), cover: c.cover.clone() }) } } }
+    .None
+}
+
 priv fn State.show(mut s: State, move p: Place) {
     s.close_all()
     s.sel = Set.new()
@@ -465,14 +488,41 @@ priv fn State.show(mut s: State, move p: Place) {
     s.no_list = ""
     if p is .Settings { s.asks.push(.Kept { clear: false }) }
     // The folders are looked through again each time their page is opened.
-    if p is .List(u) { if u.is_empty() { return } else if u == LOCAL { s.asks.push(.Folders(s.folders.clone())) } else { s.asks.push(.List(u.clone())) } }
+    if p is .List(u) { if u.is_empty() { return } else if u.starts_with(LIKED_BY) {} else if u == LOCAL { s.asks.push(.Folders(s.folders.clone())) } else { s.asks.push(.List(u.clone())) } }
+    if p is .Shelf { of, name } {
+        // An artist's page has only the first of them.
+        let some = if s.lib.list(of) is .Some(l) { l.shelves.any({ x => x.name == name && x.cards.len() >= ON_PAGE }) } else { false }
+        if s.lib.list(of) is .None { s.asks.push(.List(of.clone())) } else if some && of.starts_with("spotify:artist:") { s.asks.push(.Shelf { of: of.clone(), name: name.clone() }) }
+    }
+    s.early = if p is .List(u) && s.lib.list(u) is .None { s.known_of(u) } else { .None }
     if p is .List(u) {
         s.seen.retain { x => x != u }
         s.seen.push(u.clone())
         if s.seen.len() > 200 { s.seen.drop_front(1) }
     }
     s.place = p
+    s.popular_all = false
+    s.liked_fresh()
     s.sift()
+}
+
+/// Makes the list of the liked songs by the artist whose page is open, or whose liked songs are. All of it is here already:
+/// nobody is asked.
+fn State.liked_fresh(mut s: State) {
+    s.liked_here = 0
+    let of: str = match s.place {
+        .List(u) => if u.starts_with(LIKED_BY) { u.replace(LIKED_BY, "") } else if sort_of(u) is .Artist { u.clone() } else { "" }
+        _ => ""
+    }
+    if of.is_empty() { return }
+    let rows: Vec<Row> = []
+    if s.lib.list(LIKED) is .Some(l) { for r in l.rows { if s.lib.songs.get(r.song).by_uris.contains(of) { rows.push(r.clone()) } } }
+    s.liked_here = rows.len()
+    let uri = "$LIKED_BY$of"
+    if rows.is_empty() && s.place.key() != uri { return }
+    let (name, cover) = if s.lib.list(of) is .Some(l) { (l.name.clone(), l.cover.clone()) } else if s.known_of(of) is .Some(l) { (l.name.clone(), l.cover.clone()) } else { ("this artist", "") }
+    let n = rows.len()
+    s.lib.fresh(List { uri, name: "Liked Songs by $name", cover, rows, total: n })
 }
 
 /// What of the library shows has changed: it shows from its top.
@@ -1237,6 +1287,8 @@ priv fn State.like(mut s: State, which: Vec<u32>, mut cmds: ui.Cmds<Msg>) {
         let first = if s.lib.list(LIKED) is .Some(l) && l.rows.len() > 0 { l.rows[0].mark.clone() } else { "" }
         s.change(.Add { list: LIKED, rows, before: first }, "Added to Liked Songs", mut cmds)
     }
+    // The list of an artist's liked songs keeps one that was just unliked, as long as it is open.
+    if s.place is .List(u) && sort_of(u) is .Artist { s.liked_fresh() }
 }
 
 priv fn State.remove_chosen(mut s: State, mut cmds: ui.Cmds<Msg>) {
@@ -1278,6 +1330,7 @@ priv fn State.dialog_ok(mut s: State, mut cmds: ui.Cmds<Msg>) {
             if s.place.key() == list { s.go(.Home) }
             s.change(.Leave { list }, "Deleted $name", mut cmds)
         }
+        .Keys => {}
     }
 }
 

@@ -29,7 +29,7 @@ fn draw_now(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
         v.row("song", ui.Box { h: px(60.0), gap: 8.0, align: .Center }) { v =>
             v.col("w", ui.Box { gap: 0.0 }) { v =>
                 line(mut v, "t", song.name, .Fill, type_of(24.0, BOLD, 0xffffff))
-                words_button(mut v, "b", song.by, type_of(16.0, REGULAR, DIM), .Act(.Artist))
+                artists(mut v, "b", song, type_of(16.0, REGULAR, DIM), 0.0)
             }
             let on = if s.play.song is .Some(n) { s.lib.liked.contains(n) } else { false }
             heart(mut v, look, s, "like", on, 42.0, 24.0, .LikeNow)

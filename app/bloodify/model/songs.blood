@@ -74,7 +74,7 @@ pub struct Card { pub uri: str, pub name: str = "", pub by: str = "", pub note: 
 pub enum Sort { Playlist, Album, Artist, Show, Liked, Local, Radio }
 
 pub fn sort_of(uri: str) -> Sort {
-    if uri == LIKED { return .Liked }
+    if uri == LIKED || uri.starts_with(LIKED_BY) { return .Liked }
     if uri == LOCAL { return .Local }
     if uri.starts_with("spotify:album:") { return .Album }
     if uri.starts_with("spotify:artist:") { return .Artist }
@@ -86,6 +86,8 @@ pub fn sort_of(uri: str) -> Sort {
 /// The lists that have no address at Spotify.
 pub const LIKED: str = "bloodify:liked"
 pub const LOCAL: str = "bloodify:local"
+/// The liked songs of one artist, whose address follows.
+pub const LIKED_BY: str = "bloodify:liked:"
 
 /// Spotify also has a playlist that mirrors the person's Liked Songs, told by its picture. Here they are one: ours.
 pub fn Card.is_liked(c: Card) -> bool { c.uri != LIKED && c.cover.contains("/liked-songs/") }
@@ -102,6 +104,8 @@ pub struct List {
     /// A year and a kind, for an album.
     pub note: str = ""
     pub cover: str = ""
+    /// The wide picture of an artist; "" as long as nobody knows, "none" when there is none.
+    pub banner: str = ""
     /// The playlist has no picture of its own: `cover` is made of its songs.
     pub made: bool = false
     pub rows: Vec<Row> = []

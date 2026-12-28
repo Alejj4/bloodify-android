@@ -305,7 +305,7 @@ test "a line dragged to the sidebar's edge rolls it on" {
     assert r.s.drag is .Some(d) && d.live
     r.turn(look, .Move { x: 104.0, y: r.s.h - BAR_H - 10.0 })
     assert r.s.edging
-    for _ in 0u64..200 { on(mut r.s, .DragRoll, mut cmds) }
+    for _ in 0u64..400 { on(mut r.s, .DragRoll, mut cmds) }
     assert r.s.side_scroll > 0.0 && r.s.side_scroll == r.s.side_most()
     r.turn(look, .Move { x: 104.0, y: r.s.h * 0.5 })
     on(mut r.s, .DragRoll, mut cmds)
@@ -355,7 +355,7 @@ test "in the panel only keys that work there are named; the app names them all" 
     let app = State {}
     let panel = State { in_panel: true }
     let named = [h.keys.clone() for h in commands(panel) if !h.keys.is_empty()]
-    assert named == ["Space", "V", "⌘→", "⌘←", "S", "R", "P", "L", "Q", "E", "/", "M", "⌘Z", "⌃⌘F"]
+    assert named == ["Space", "V", "⌘→", "⌘←", "S", "R", "P", "L", "Q", "E", "/", "M", "⌘Z", "⌃⌘F", "?"]
     // The commands themselves are all there.
     assert commands(panel).len() == commands(app).len() && [h.label.clone() for h in commands(panel)] == [h.label.clone() for h in commands(app)]
     for label in ["New playlist", "Back", "Forward", "Settings"] { assert panel.key_here(key_of(label)).is_empty() && !app.key_here(key_of(label)).is_empty() }

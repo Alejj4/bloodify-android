@@ -546,6 +546,7 @@ priv fn take_in(mut s: Session, p: Packet) needs { std.sys.Clock, Journal } {
                 let k: [u8; 16] = [0; 16]
                 for i in 0u64..16 { k[i] = d[4 + i] }
                 s.key_answer = .Some(.Some(k))
+                s.key_given = true
             } else {
                 if d.len() >= 6 { s.key_code = (d[4], d[5]) }
                 step(s, "Spotify refused the key (${s.key_code.0} ${s.key_code.1})")
@@ -674,6 +675,24 @@ pub fn Session.key(mut s: Session, song: Id, file: [u8; 20]) -> [u8; 16] needs {
     }
     fail .KeyRefused
 }
+
+/// How a question of `try_key` stands. `Refused` is Spotify's plain no; anything else it may say, or silence, is not.
+@derive(Copy, Eq, Show) pub enum KeyTry { Open, Given, Refused, Unclear }
+
+/// Asks for the key of a song and for nothing else of it, and does not wait: `key_told` has the answer after a `tick`.
+pub fn Session.try_key(mut s: Session, uri: Uri) needs { World } fails { Error } {
+    if s.key_given { return }
+    let o = facts_of(s, uri, .High) ?? find_song(mut s, uri, .High)?
+    need_line(mut s)?
+    send_for_key(mut s, uri.id, o.file.id)?
+    s.asked = .Some(Wanted { song: uri.id, file: o.file.id })
+}
+pub fn Session.key_told(s: Session) -> KeyTry {
+    if s.key_given { return .Given }
+    if s.key_answer is .Some(.None) { if s.key_code == (0, 1) { .Refused } else { .Unclear } } else { .Open }
+}
+/// From now on a song's key is asked for once, as after refusals of `key`.
+pub fn Session.expect_refusals(mut s: Session) { s.key_refusals = 4 }
 
 priv fn send_for_key(mut s: Session, song: Id, file: [u8; 20]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, Journal } fails { Error } {
     s.key_seq = s.key_seq.wrapping_add(1)

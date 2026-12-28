@@ -190,6 +190,23 @@ pub fn Session.show(mut s: Session, uri: Uri) -> Podcast needs { World } fails {
     fail .NotFound { what: "that show" }
 }
 
+/// The wide picture on top of an artist's page; "" when they have none, or Spotify's web player asks for it in a new way.
+pub fn Session.banner(mut s: Session, artist: Uri) -> str needs { World } {
+    let v = try { graph(mut s, "queryArtistOverview", "{\"uri\":\"$artist\",\"locale\":\"\",\"includePrerelease\":false,\"preReleaseV2\":false}", "reading an artist's picture")? } catch { e => {
+        Journal.note("no wide picture: ${e.message()}")
+        return ""
+    } }
+    let best = ""
+    let wide: u32 = 0
+    for at in ["data/artistUnion/headerImage/data/sources", "data/artistUnion/visuals/headerImage/sources"] {
+        for c in pictures_at(v, at) { if best.is_empty() || c.width > wide {
+            best = c.url.clone()
+            wide = c.width
+        } }
+    }
+    best
+}
+
 /// Artists whose listeners hear this one too. Spotify's record of the artist names them; when it does not, a named
 /// query does; and when that is not known any more, they are the ones on this artist's radio.
 pub fn Session.related(mut s: Session, artist: Uri) -> Vec<Card> needs { World } fails { Error } {
