@@ -101,6 +101,33 @@ test "repeating" {
     assert q.next(false) is .None && q.now is .Some(_)
 }
 
+test "back in a song of the list before, shuffle keeps every song of the list that plays" {
+    let songs: Vec<u32> = [10, 11, 12, 13, 14, 15]
+    for on in [true, false] {
+        let q = Queue { shuffle: !on }
+        q.start("a", "A", [0, 1, 2, 3, 4], .Some(3))
+        q.start("b", "B", songs, .Some(0))
+        assert (if q.back() is .Some(e) { e.song } else { 99 }) == 3
+        q.set_shuffle(on)
+        let left = [e.song for e in q.rest]
+        left.sort()
+        assert left == songs
+        // The song of the other list is no part of this one: Next goes on with the list.
+        assert q.next(true) is .Some(e) && songs.contains(e.song)
+    }
+}
+
+test "back in the same list, shuffle off goes on where the song stands" {
+    let q = Queue {}
+    let songs = [i.to_u32() for i in 0u64..20]
+    q.start("a", "A", songs, .Some(3))
+    q.start("a", "A", songs, .Some(10))
+    let _ = q.back()
+    q.set_shuffle(true)
+    q.set_shuffle(false)
+    assert [e.song for e in q.rest] == [i.to_u32() for i in 4u64..20]
+}
+
 priv fn rows(n: u64, from: u64 = 0) -> Vec<Row> { [Row { song: 0, mark: "r${from + i}" } for i in 0..n] }
 priv fn marks(l: Library, uri: str) -> Vec<str> { if l.list(uri) is .Some(x) { [r.mark.clone() for r in x.rows] } else { [] } }
 

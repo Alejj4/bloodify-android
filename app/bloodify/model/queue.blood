@@ -26,6 +26,8 @@ pub struct Queue {
 
 /// Songs kept to go back to.
 const PAST: u64 = 200
+/// The `place` of a song that is no row of the list that plays, but of one before it. No list is this long.
+const NOWHERE: u64 = 0xFFFF_FFFF
 
 priv fn Queue.entry(mut q: Queue, song: u32, place: u64, mine: bool) -> Entry {
     q.key += 1
@@ -55,6 +57,8 @@ priv fn Queue.mix(mut q: Queue, mut xs: Vec<Entry>) {
 pub fn Queue.start(mut q: Queue, from: str, name: str, songs: Vec<u32>, at: Option<u64>) {
     if songs.is_empty() { return }
     q.leave()
+    // Their rows are those of the list before.
+    if q.context != songs { for e in mut q.past { e.place = NOWHERE } }
     q.from = from.clone()
     q.from_name = name.clone()
     q.context = songs.clone()
@@ -68,7 +72,7 @@ pub fn Queue.list_name(q: Queue) -> str { if q.from.contains(":") { q.from_name.
 
 /// Lines up the context after the song playing now.
 priv fn Queue.deal(mut q: Queue) {
-    let at: Option<u64> = if q.now is .Some(e) && !e.mine { .Some(e.place) } else { q.last_place() }
+    let at: Option<u64> = if q.now is .Some(e) && !e.mine { q.row_of(e) } else { q.last_place() }
     let next: Vec<Entry> = []
     for i in 0..q.context.len() {
         let song = q.context[i]
@@ -85,10 +89,12 @@ priv fn Queue.last_place(q: Queue) -> Option<u64> {
     let i = q.past.len()
     while i > 0 {
         i -= 1
-        if !q.past[i].mine { return .Some(q.past[i].place) }
+        if !q.past[i].mine { return q.row_of(q.past[i]) }
     }
     .None
 }
+
+priv fn Queue.row_of(q: Queue, e: Entry) -> Option<u64> { if e.place < q.context.len() { .Some(e.place) } else { .None } }
 
 priv fn Queue.leave(mut q: Queue) {
     if q.now is .Some(e) {
