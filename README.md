@@ -18,9 +18,9 @@ It is written in [Blood](https://blood-lang.org), including the Spotify connecti
 
 Spotify is closing the way Bloodify gets songs, account by account. Every player built on librespot has [the same problem](https://github.com/librespot-org/librespot/issues/1649). On an account it has reached, you can sign in and see your library, but Spotify's songs don't play, even with Premium. It isn't a ban, and Spotify's own apps keep working.
 
-Bloodify says so when it happens, and offers another way: **Settings › Spotify's player**. Songs then play through [Spotify Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own small player, beside Bloodify. You set it up once:
+Bloodify finds out as you sign in, says so, and offers another way: **Settings › Spotify's player**. Songs then play through [Spotify Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own small player, beside Bloodify. You set it up once:
 
-1. Make a free key on [Spotify's page](https://developer.spotify.com/dashboard/soloist) and paste it. It stays in your Keychain.
+1. Make a free key on [Spotify's page](https://developer.spotify.com/dashboard/soloist) and copy it. Bloodify takes it from the clipboard as you come back, or you paste it. It stays in your Keychain.
 2. Bloodify downloads Soloist from Spotify.
 3. Choose "Bloodify" once among the devices in Spotify's app, on the same network.
 4. Allow System Audio Recording, if you want the visualizers and the equalizer. Only Soloist is heard, and nothing is recorded.
@@ -29,14 +29,14 @@ It needs Premium, takes some more memory, and Spotify may refuse single accounts
 
 ## Install
 
-1. Download [`Bloodify-0.2.0-arm64.dmg`](https://github.com/awesamarth/bloodify/releases/latest), open it and drag Bloodify to Applications. (There is a zip too.)
+1. Download [`Bloodify-0.2.1-arm64.dmg`](https://github.com/awesamarth/bloodify/releases/latest), open it and drag Bloodify to Applications. (There is a zip too.)
 2. Open it. macOS says that it could not verify the app: it is not notarized by Apple. Click **Done**.
 3. Open **System Settings › Privacy & Security**, scroll down to Security, and click **Open Anyway** next to Bloodify. Confirm with your password or Touch ID.
 4. Open Bloodify again and click **Sign in with Spotify**. The sign-in happens in your browser, on Spotify's own page.
 
 From then on it opens like any other app. After an update, macOS will ask for step 3 again, and once whether Bloodify may use its entry in your Keychain. Choose **Always Allow**.
 
-To check the download: `shasum -a 256 -c Bloodify-0.2.0-arm64.dmg.sha256`
+To check the download: `shasum -a 256 -c Bloodify-0.2.1-arm64.dmg.sha256`
 
 ## What it does
 
@@ -77,10 +77,12 @@ The library in these pictures is made up.
 | S R M | shuffle, repeat, mute |
 | A | add the song to a playlist |
 | ⌘ N | new playlist |
+| ⌘ [ ⌘ ] | back, forward; the side buttons of a mouse too |
 | ⌘ Z ⇧ ⌘ Z | undo, redo |
 | ⌘ 1 ⌘ 3 ⌘ 4 | Home, Liked Songs, On This Mac |
 | ⌘ + ⌘ − ⌘ 0 | larger, smaller, as it was |
 | ⌃ ⌘ F | full screen |
+| ? | all keys |
 
 ## What is kept, and where
 
