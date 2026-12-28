@@ -50,6 +50,8 @@ struct Lines {
     line_until: u64 = 0
     verse: u64 = 0
     hands: Hands
+    /// How many orders Soloist was sent: they are counted apart, as some go to both.
+    solo_nth: u64 = 0
     keeper: Keeper
     forgetter: Forgetter = Forgetter {}
     /// What the visuals' thread was told last.
@@ -182,7 +184,7 @@ priv fn window_loop(
         }
         let t = std.sys.Clock.now()
         let n = now.with { mut x => x }
-        s.place_told(n, l.hands.nth, t)
+        s.place_told(n, if s.solo.now { l.solo_nth } else { l.hands.nth }, t)
         if n.speaker_ms > 0 && s.went[3] == 0 {
             s.went[2] = s.took_ms
             s.went[3] = n.speaker_ms
@@ -357,7 +359,7 @@ priv fn window_loop(
 
         // What the state wants of the others
         if s.asks.any({ a => a is .Library }) { look.covers.forget_missing() }
-        s.for_solo(solo, mut l.hands.nth)
+        s.for_solo(solo, mut l.solo_nth)
         now.with { mut x => x.solo = s.solo.now }
         if mode.lag > 0 { l.hands.pass(mut s, library, late, chores) } else { l.hands.pass(mut s, library, deck, chores) }
         for w in std.mem.replace(mut s.wishes, []) {
