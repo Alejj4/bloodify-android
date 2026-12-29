@@ -943,6 +943,11 @@ priv fn State.let_go(mut s: State, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Line(_) => if d.clicks >= 2 { s.open(d.on, mut cmds) }
+        // The first press has opened it, the second plays it. What plays already isn't begun again.
+        .Side(i) if d.clicks == 2 => if i < s.lib.side.len() && !s.lib.side[i].folder {
+            let uri = s.lib.side[i].uri.clone()
+            if s.queue.from != uri || (s.play.song is .None) { s.play_list(uri, .None, false, mut cmds) } else if !s.play.on { s.toggle(mut cmds) }
+        }
         _ => if d.clicks == 1 { s.open(d.on, mut cmds) }
     }
 }

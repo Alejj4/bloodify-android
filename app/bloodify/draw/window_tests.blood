@@ -588,3 +588,24 @@ test "a search shows what its first letters found, keeps what it found, and goes
     on(mut s, .FindOnly("Songs"), mut cmds)
     assert s.row_count() == 60
 }
+
+test "two clicks on a playlist in the library play it, and leave it alone when it plays" {
+    let s = pretend_state()
+    let cmds = ui.Cmds.new<Msg>()
+    let i = s.lib.side.find_index({ x => x.uri == "spotify:playlist:p0" }) ?? 0
+    let twice: Vec<u32> = [1, 2]
+    s.queue = Queue {}
+    s.play = Play {}
+    for clicks in twice {
+        on(mut s, .Press { on: .Side(i), x: 100.0, y: 300.0, clicks, mods: ui.Mods {} }, mut cmds)
+        on(mut s, .LetGo { x: 100.0, y: 300.0 }, mut cmds)
+        assert s.place.key() == "spotify:playlist:p0" && s.play.on == (clicks == 2)
+    }
+    assert s.queue.from == "spotify:playlist:p0"
+    let ticket = s.playing
+    for clicks in twice {
+        on(mut s, .Press { on: .Side(i), x: 100.0, y: 300.0, clicks, mods: ui.Mods {} }, mut cmds)
+        on(mut s, .LetGo { x: 100.0, y: 300.0 }, mut cmds)
+    }
+    assert s.playing == ticket && s.play.on
+}
