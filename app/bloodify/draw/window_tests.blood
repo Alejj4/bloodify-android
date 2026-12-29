@@ -661,7 +661,9 @@ test "what lay in Soloist's queue before our song is passed over" {
     // Ours, under another address.
     assert !left_over("ours2", "ours", stale)
     // It tells only the first ten, and ours may not be among them.
-    assert ahead("ours", [waits("old", true), waits("more", false)]).len() == 1
+    assert ahead("ours", [waits("old$i", true) for i in 0u64..10]).len() == 10
+    // A short queue without ours: it lies there under another address.
+    assert ahead("ours", [waits("ours2", true), waits("more", false)]).is_empty()
     assert ahead("", line).is_empty()
 }
 
@@ -678,4 +680,27 @@ test "when a list is over, Play begins its last song anew" {
     s.orders = []
     on(mut s, .Toggle, mut cmds)
     assert s.play.on && s.orders.any({ o => if o is .Play { uri, from_ms, .. } { uri == last && from_ms == 0 } else { false } })
+}
+
+test "the panel of what plays rolls in a low window, and the cover in the bar opens the album" {
+    let look = a_look()
+    defer look.close()
+    let r = rig(look)
+    r.s.right = .Now
+    r.s.words = .Timed([Verse { ms: i * 4000, words: "Line number $i" } for i in 0u64..40])
+    r.turn(look, .Resize { width: 1280.0, height: 640.0 })
+    r.s.h = 640.0
+    r.w.invalidate()
+    let x = r.s.w - 100.0
+    r.turn(look, .Move { x, y: 200.0 })
+    let art = ui.key("window").child("all").child("up").child("right").child("now").child("art")
+    let was = if r.w.rect_of(art) is .Some(b) { b.y } else { -1.0 }
+    for n in 1u64..4 {
+        r.turn(look, .Wheel { x, y: 200.0, dy: 40.0 })
+        let is = if r.w.rect_of(art) is .Some(b) { b.y } else { 1000.0 }
+        assert was > 0.0 && (is - (was - n.to_f32() * 40.0)).abs() < 1.0
+    }
+    r.turn(look, .Down { x: 40.0, y: 640.0 - BAR_H * 0.5 + 4.0 })
+    r.turn(look, .Up { x: 40.0, y: 640.0 - BAR_H * 0.5 + 4.0 })
+    assert r.s.place == .List(r.s.lib.songs.get(r.s.play.song ?? 0).album_uri.clone())
 }
