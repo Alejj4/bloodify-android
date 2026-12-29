@@ -274,21 +274,19 @@ static void two(id s, SEL c, NSUInteger n) { (void)n; g_count(s, c, 2); }
 static id<MTLBlitCommandEncoder> (*g_blit)(id, SEL);
 static id<MTLRenderCommandEncoder> (*g_render)(id, SEL, MTLRenderPassDescriptor *);
 static void (*g_commit)(id, SEL);
-static id<MTLTexture> (*g_texture)(id, SEL, MTLTextureDescriptor *);
-// What the window's thread asked of the GPU last; and the atlas it clears, and with which commands.
-static __weak id<MTLCommandBuffer> g_asked, g_clears;
-static __weak id<MTLTexture> g_cleared;
+static id<MTLTexture> (*g_texture)(id, SEL, MTLTextureDescriptor *) NS_RETURNS_RETAINED;
+// What the window's thread asked of the GPU last: nothing is changed under a picture that is still being drawn.
+static __weak id<MTLCommandBuffer> g_asked;
+// So many lines of the letters' atlas are in use.
+static NSUInteger g_lines;
 @implementation BlCopies
 - (void)copyFromBuffer:(id<MTLBuffer>)f sourceOffset:(NSUInteger)at sourceBytesPerRow:(NSUInteger)row sourceBytesPerImage:(NSUInteger)all sourceSize:(MTLSize)s
              toTexture:(id<MTLTexture>)t destinationSlice:(NSUInteger)slice destinationLevel:(NSUInteger)level destinationOrigin:(MTLOrigin)o {
-    // What follows a clearing among the same commands has to stay there.
-    if (t.storageMode == MTLStorageModeShared && f.contents && !(g_cleared == t && g_clears == buffer)) {
-        // Not under a picture that is still being drawn.
+    if (t.buffer && f.contents) {
         [g_asked waitUntilCompleted];
+        if (t.pixelFormat == MTLPixelFormatR8Unorm) g_lines = MAX(g_lines, o.y + s.height);
         [t replaceRegion:(MTLRegion){ o, s } mipmapLevel:level slice:slice withBytes:(const uint8_t *)f.contents + at bytesPerRow:row bytesPerImage:all];
-        return;
-    }
-    [[self forwardingTargetForSelector:_cmd] copyFromBuffer:f sourceOffset:at sourceBytesPerRow:row sourceBytesPerImage:all sourceSize:s toTexture:t destinationSlice:slice destinationLevel:level destinationOrigin:o];
+    } else [[self forwardingTargetForSelector:_cmd] copyFromBuffer:f sourceOffset:at sourceBytesPerRow:row sourceBytesPerImage:all sourceSize:s toTexture:t destinationSlice:slice destinationLevel:level destinationOrigin:o];
 }
 - (void)endEncoding { [real endEncoding]; }
 - (id)forwardingTargetForSelector:(SEL)c { (void)c; if (!real) real = g_blit(buffer, @selector(blitCommandEncoder)); return real; }
@@ -299,16 +297,36 @@ static id copies(id<MTLCommandBuffer> b, SEL c) {
     x->buffer = b;
     return x;
 }
+static void commit(id b, SEL c) { if (NSThread.isMainThread) g_asked = b; g_commit(b, c); }
+
+// The atlases and the covers lie in plain memory, row after row. In the GPU's own order their sides are rounded up: a cover
+// of 96 pixels would take 80 KB instead of 48.
+static NS_RETURNS_RETAINED id<MTLTexture> texture(id<MTLDevice> d, SEL c, MTLTextureDescriptor *t) {
+    NSUInteger bytes = t.pixelFormat == MTLPixelFormatR8Unorm ? 1 : t.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB || t.pixelFormat == MTLPixelFormatBGRA8Unorm ? 4 : 0;
+    if (!NSThread.isMainThread || !bytes || t.textureType != MTLTextureType2D || t.mipmapLevelCount != 1 || t.sampleCount != 1) return g_texture(d, c, t);
+    NSUInteger to = [d minimumLinearTextureAlignmentForPixelFormat:t.pixelFormat], row = (t.width * bytes + to - 1) / to * to;
+    t = [t copy];
+    t.storageMode = MTLStorageModeShared;
+    return [[d newBufferWithLength:row * t.height options:MTLResourceStorageModeShared] newTextureWithDescriptor:t offset:0 bytesPerRow:row] ?: g_texture(d, c, t);
+}
+// The letters' atlas is cleared by a drawing without anything in it, which would come after our copies. A new one is clean,
+// and later it is wiped as far as it was used.
 static id render(id<MTLCommandBuffer> b, SEL c, MTLRenderPassDescriptor *p) {
     id<MTLTexture> t = p.colorAttachments[0].texture;
-    if (NSThread.isMainThread && !t.iosurface) { g_cleared = t; g_clears = b; }
+    if (NSThread.isMainThread && t.buffer && t.pixelFormat == MTLPixelFormatR8Unorm && p.colorAttachments[0].loadAction == MTLLoadActionClear) {
+        static id<MTLTexture> none;
+        if (!none) {
+            MTLTextureDescriptor *n = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:t.pixelFormat width:1 height:1 mipmapped:NO];
+            n.usage = MTLTextureUsageRenderTarget;
+            none = g_texture(b.device, @selector(newTextureWithDescriptor:), n);
+        }
+        [g_asked waitUntilCompleted];
+        memset(t.buffer.contents, 0, g_lines * t.bufferBytesPerRow);
+        g_lines = 0;
+        p = [p copy];
+        p.colorAttachments[0].texture = none;
+    }
     return g_render(b, c, p);
-}
-static void commit(id b, SEL c) { if (NSThread.isMainThread) g_asked = b; g_commit(b, c); }
-// The letters' atlas is made for the GPU alone.
-static id<MTLTexture> texture(id d, SEL c, MTLTextureDescriptor *t) {
-    if (NSThread.isMainThread && t.pixelFormat == MTLPixelFormatR8Unorm && t.storageMode == MTLStorageModePrivate) t.storageMode = MTLStorageModeShared;
-    return g_texture(d, c, t);
 }
 static void *instead(id of, SEL c, IMP f) {
     Method m = class_getInstanceMethod([of class], c);
