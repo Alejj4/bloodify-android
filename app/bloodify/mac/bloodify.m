@@ -231,12 +231,14 @@ void bl_art(const uint8_t *rgba, uint64_t n, uint32_t side) {
 
 // Closing puts the window away and the music plays on; the Dock, the Window menu or opening the app again brings it back.
 // The toolkit would end the program, so its delegates' answers are ours for these two. ⌘Q stays the toolkit's.
+static void away(bool gone);
 static BOOL put_away(id self, SEL _cmd, NSWindow *w) {
     (void)self; (void)_cmd;
     if (w.styleMask & NSWindowStyleMaskFullScreen) [w toggleFullScreen:nil];
     else {
         [w orderOut:nil];
         atomic_store(&g_visible, false);
+        away(true);
         if (bl_testing) bl_testing = 2;
     }
     return NO;
@@ -510,6 +512,51 @@ static id sheet_for(CAMetalLayer *l, size_t w, size_t h) {
     free_.layer = l;
     return free_;
 }
+
+// ---- pictures that nobody looks at
+//
+// The window keeps two or three pictures of its size, 19 MB each on a Retina screen, and shows one of them. When nothing was
+// drawn for a second macOS may have the memory of the others; the next one that is drawn on is ours again, drawn anew whole.
+static NSMutableArray *g_pictures; // IOSurfaces, the one that was drawn on last at the end
+static NSMutableSet *g_lent;
+static uint64_t g_drew;
+static bool g_waits, g_away;
+static bool lent(id s, bool on) {
+    uint32_t was = kIOSurfacePurgeableNonVolatile;
+    if (on) [g_lent addObject:s];
+    else if ([g_lent containsObject:s]) [g_lent removeObject:s];
+    else return true;
+    IOSurfaceSetPurgeable((__bridge IOSurfaceRef)s, on ? kIOSurfacePurgeableVolatile : kIOSurfacePurgeableNonVolatile, &was);
+    return was != kIOSurfacePurgeableEmpty;
+}
+static void lend(void) {
+    uint64_t rest = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - g_drew;
+    if (rest < NSEC_PER_SEC) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(NSEC_PER_SEC - rest)), dispatch_get_main_queue(), ^{ lend(); }); return; }
+    g_waits = false;
+    for (id s in g_pictures) if (g_away || (s != g_pictures.lastObject && !IOSurfaceIsInUse((__bridge IOSurfaceRef)s))) lent(s, true);
+}
+static void lend_soon(void) { if (!g_waits) { g_waits = true; lend(); } }
+// The window went away, or comes back: then the picture it shows is lent too, or asked for again and drawn if it is gone.
+static void away(bool gone) {
+    if (g_away == gone) return;
+    g_away = gone;
+    if (gone) { lend_soon(); return; }
+    if (g_pictures.count && !lent(g_pictures.lastObject, false)) bl_redraw = 1;
+}
+static id drew(id<CAMetalDrawable> d) {
+    id s = (__bridge id)d.texture.iosurface;
+    if (!s) return d;
+    if (!g_pictures) { g_pictures = [NSMutableArray array]; g_lent = [NSMutableSet set]; }
+    lent(s, false);
+    [g_pictures removeObjectIdenticalTo:s];
+    // Those of another size are the layer's no more.
+    size_t w = d.texture.width, h = d.texture.height;
+    for (NSUInteger i = g_pictures.count; i-- > 0;) if (IOSurfaceGetWidth((__bridge IOSurfaceRef)g_pictures[i]) != w || IOSurfaceGetHeight((__bridge IOSurfaceRef)g_pictures[i]) != h) { [g_lent removeObject:g_pictures[i]]; [g_pictures removeObjectAtIndex:i]; }
+    [g_pictures addObject:s];
+    g_drew = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    lend_soon();
+    return d;
+}
 static id picture(CAMetalLayer *l, SEL c) {
     if (g_live && l.presentsWithTransaction && l.superlayer) {
         CGSize s = l.drawableSize;
@@ -523,7 +570,7 @@ static id picture(CAMetalLayer *l, SEL c) {
         g_sheets = nil;
         dispatch_async(dispatch_get_main_queue(), ^{ [CATransaction begin]; [CATransaction setDisableActions:YES]; [old removeFromSuperlayer]; [CATransaction commit]; });
     }
-    return g_picture(l, c);
+    return drew(g_picture(l, c));
 }
 static void live(bool on) {
     if (g_live == on) return;
@@ -623,6 +670,7 @@ void bl_fullscreen(void) { [g_window toggleFullScreen:nil]; }
 void bl_hide_pointer(void) { [NSCursor setHiddenUntilMouseMoves:YES]; }
 void bl_front(void) {
     if (g_window.miniaturized) [g_window deminiaturize:nil];
+    away(false);
     [g_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     atomic_store(&g_visible, true);
