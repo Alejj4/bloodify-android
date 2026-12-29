@@ -926,9 +926,12 @@ priv fn State.edge_roll(s: State) -> f32 {
 }
 
 priv fn State.drag_to(mut s: State, x: f32, y: f32) {
-    if s.drag is .Some(d) {
-        let live = d.live || (x - d.x0).abs() + (y - d.y0).abs() > DRAG_FROM && (!d.songs.is_empty() || !d.list.is_empty())
-        s.drag = .Some(Drag { x, y, live, ..d.clone() })
+    let held = std.mem.replace(mut s.drag, .None)
+    if move held is .Some(d) {
+        d.live = d.live || (x - d.x0).abs() + (y - d.y0).abs() > DRAG_FROM && (!d.songs.is_empty() || !d.list.is_empty())
+        d.x = x
+        d.y = y
+        s.drag = .Some(d)
     }
 }
 

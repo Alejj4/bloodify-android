@@ -283,8 +283,9 @@ pub fn State.spot_at(s: State, x: f32, y: f32) -> Spot {
     if x < s.side_w() { return if s.side_at(x, y) is .Some((k, _)) && k < s.shelf.len() { .Side(s.shelf[k].i) } else { .Nothing } }
     if s.right_w() > 0.0 && x > s.w - s.right_w() {
         if !(s.right is .Queue) { return .Nothing }
-        for (own, those) in [(true, s.queue.mine.clone()), (false, s.queue.rest.clone())] {
+        for own in [true, false] {
             let z = y + s.right_scroll - s.line_top(own)
+            let those = if own { s.queue.mine.view_of() } else { s.queue.rest.view_of() }
             if z >= 0.0 && z / LINE_ROW < those.len().to_f32() { return .Line(those[(z / LINE_ROW).to_u64()].key) }
         }
         return .Nothing
