@@ -264,8 +264,66 @@ static BOOL not_by_itself(id self, SEL _cmd) { (void)self; (void)_cmd; return NO
 // asks for three before we get to see the layer, and one that was made is never given back.
 static void (*g_count)(id, SEL, NSUInteger);
 static void two(id s, SEL c, NSUInteger n) { (void)n; g_count(s, c, 2); }
+
+// Letters and symbols go into the toolkit's atlases when they are first drawn, by copies on the GPU. For any such copy macOS
+// lends a program 40 MB more than for drawing alone, for seconds, and while one scrolls nearly every picture has some. The
+// processor puts them there itself, for less than it takes to ask the GPU.
+@interface BlCopies : NSObject { @public id<MTLCommandBuffer> buffer; id<MTLBlitCommandEncoder> real; } @end
+static id<MTLBlitCommandEncoder> (*g_blit)(id, SEL);
+static id<MTLRenderCommandEncoder> (*g_render)(id, SEL, MTLRenderPassDescriptor *);
+static void (*g_commit)(id, SEL);
+static id<MTLTexture> (*g_texture)(id, SEL, MTLTextureDescriptor *);
+// What the window's thread asked of the GPU last; and the atlas it clears, and with which commands.
+static __weak id<MTLCommandBuffer> g_asked, g_clears;
+static __weak id<MTLTexture> g_cleared;
+@implementation BlCopies
+- (void)copyFromBuffer:(id<MTLBuffer>)f sourceOffset:(NSUInteger)at sourceBytesPerRow:(NSUInteger)row sourceBytesPerImage:(NSUInteger)all sourceSize:(MTLSize)s
+             toTexture:(id<MTLTexture>)t destinationSlice:(NSUInteger)slice destinationLevel:(NSUInteger)level destinationOrigin:(MTLOrigin)o {
+    // What follows a clearing among the same commands has to stay there.
+    if (t.storageMode == MTLStorageModeShared && f.contents && !(g_cleared == t && g_clears == buffer)) {
+        // Not under a picture that is still being drawn.
+        [g_asked waitUntilCompleted];
+        [t replaceRegion:(MTLRegion){ o, s } mipmapLevel:level slice:slice withBytes:(const uint8_t *)f.contents + at bytesPerRow:row bytesPerImage:all];
+        return;
+    }
+    [[self forwardingTargetForSelector:_cmd] copyFromBuffer:f sourceOffset:at sourceBytesPerRow:row sourceBytesPerImage:all sourceSize:s toTexture:t destinationSlice:slice destinationLevel:level destinationOrigin:o];
+}
+- (void)endEncoding { [real endEncoding]; }
+- (id)forwardingTargetForSelector:(SEL)c { (void)c; if (!real) real = g_blit(buffer, @selector(blitCommandEncoder)); return real; }
+@end
+static id copies(id<MTLCommandBuffer> b, SEL c) {
+    if (!NSThread.isMainThread) return g_blit(b, c);
+    BlCopies *x = [[BlCopies alloc] init];
+    x->buffer = b;
+    return x;
+}
+static id render(id<MTLCommandBuffer> b, SEL c, MTLRenderPassDescriptor *p) {
+    id<MTLTexture> t = p.colorAttachments[0].texture;
+    if (NSThread.isMainThread && !t.iosurface) { g_cleared = t; g_clears = b; }
+    return g_render(b, c, p);
+}
+static void commit(id b, SEL c) { if (NSThread.isMainThread) g_asked = b; g_commit(b, c); }
+// The letters' atlas is made for the GPU alone.
+static id<MTLTexture> texture(id d, SEL c, MTLTextureDescriptor *t) {
+    if (NSThread.isMainThread && t.pixelFormat == MTLPixelFormatR8Unorm && t.storageMode == MTLStorageModePrivate) t.storageMode = MTLStorageModeShared;
+    return g_texture(d, c, t);
+}
+static void *instead(id of, SEL c, IMP f) {
+    Method m = class_getInstanceMethod([of class], c);
+    return (void *)class_replaceMethod([of class], c, f, method_getTypeEncoding(m)) ?: (void *)class_getMethodImplementation([of superclass], c);
+}
 void bl_before(void) {
-    if (!g_count) g_count = (void (*)(id, SEL, NSUInteger))method_setImplementation(class_getInstanceMethod(CAMetalLayer.class, @selector(setMaximumDrawableCount:)), (IMP)two);
+    if (g_count) return;
+    g_count = (void (*)(id, SEL, NSUInteger))method_setImplementation(class_getInstanceMethod(CAMetalLayer.class, @selector(setMaximumDrawableCount:)), (IMP)two);
+    @autoreleasepool {
+        id<MTLDevice> d = MTLCreateSystemDefaultDevice();
+        id<MTLCommandBuffer> b = [[d newCommandQueue] commandBuffer];
+        if (!b) return;
+        g_commit = instead(b, @selector(commit), (IMP)commit);
+        g_texture = instead(d, @selector(newTextureWithDescriptor:), (IMP)texture);
+        g_render = instead(b, @selector(renderCommandEncoderWithDescriptor:), (IMP)render);
+        g_blit = instead(b, @selector(blitCommandEncoder), (IMP)copies);
+    }
 }
 
 // ---- while AppKit keeps the thread to itself
