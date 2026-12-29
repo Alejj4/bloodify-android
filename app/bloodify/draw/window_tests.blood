@@ -609,3 +609,30 @@ test "two clicks on a playlist in the library play it, and leave it alone when i
     }
     assert s.playing == ticket && s.play.on
 }
+
+test "each list has its own shuffle, and the player's is only for what plays" {
+    let s = pretend_state()
+    let cmds = ui.Cmds.new<Msg>()
+    let (a, b): (str, str) = ("spotify:playlist:p0", "spotify:playlist:p1")
+    s.queue = Queue {}
+    on(mut s, .ShuffleList(a.clone()), mut cmds)
+    assert !s.queue.shuffle
+    on(mut s, .PlayList { uri: a.clone(), mixed: false }, mut cmds)
+    assert s.queue.shuffle
+    // Off for now; the list keeps its setting.
+    on(mut s, .Shuffle, mut cmds)
+    assert !s.queue.shuffle && s.shuffled.contains(a)
+    on(mut s, .PlayList { uri: b.clone(), mixed: false }, mut cmds)
+    assert !s.queue.shuffle
+    on(mut s, .Shuffle, mut cmds)
+    assert s.queue.shuffle && !s.shuffled.contains(b)
+    on(mut s, .PlayList { uri: a.clone(), mixed: false }, mut cmds)
+    assert s.queue.shuffle
+    // The list that plays hears of its setting at once.
+    on(mut s, .ShuffleList(a.clone()), mut cmds)
+    assert !s.queue.shuffle && !s.shuffled.contains(a)
+    on(mut s, .ShuffleList(b.clone()), mut cmds)
+    let again = State {}
+    again.restore(s.saved())
+    assert again.shuffled.contains(b) && !again.shuffled.contains(a)
+}

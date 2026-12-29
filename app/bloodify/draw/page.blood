@@ -243,7 +243,8 @@ fn draw_head(mut v: ui.View<Msg>, look: Look, s: State, w: f32, l: List, early: 
         if early { v.row("wait", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { v => spinner(mut v, "s", 48.0, ink(BLOOD)) } } else { v.row("deeds", ui.Box { h: .Fill, gap: 10.0, align: .Center }) { v =>
             round_play(mut v, look, "play", s, l.uri, 54.0)
             v.spacer("s", px(4.0), px(1.0))
-            switch(mut v, s.way(), "mix", "shuffle", if s.queue.shuffle { "Shuffle is on" } else { "Shuffle" }, lamp(s.queue.shuffle), 40.0, 19.0, .Shuffle)
+            let mixed = s.shuffled.contains(l.uri)
+            switch(mut v, s.way(), "mix", "shuffle", if mixed { "Always shuffled" } else { "Always shuffle this" }, lamp(mixed), 40.0, 19.0, .ShuffleList(l.uri.clone()))
             if (sort is .Playlist | .Album | .Artist | .Show) && !l.can_rename {
                 let have = s.lib.side.any({ x => x.uri == l.uri })
                 icon(mut v, s.way(), "follow", if have { "checkmark.circle.fill" } else { "plus.circle" }, if have { "In your library" } else { "Add to your library" }, 40.0, 20.0, if have { BLOOD } else { DIM }, .Act(.Follow))

@@ -101,6 +101,8 @@ pub enum Msg {
     TipCold(u64)
     Mute
     Shuffle
+    /// For one list, whenever it is played; `Shuffle` is only for what plays now.
+    ShuffleList(str)
     Repeat
     Like(u32)
     LikeNow
@@ -457,6 +459,8 @@ pub struct State {
     pub matches: Vec<u64> = []
     /// How each list is sorted, where it isn't in its own order.
     pub sorts: Map<str, Sorted> = Map.new()
+    /// The lists that are played shuffled.
+    pub shuffled: Set<str> = Set.new()
     /// The rows of the open list in that order; none while it shows its own.
     pub order: Vec<u32> = []
     pub sel: Set<str> = Set.new()
