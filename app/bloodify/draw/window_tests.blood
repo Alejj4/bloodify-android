@@ -550,3 +550,41 @@ test "the arrow keys go through what was searched before, and Enter takes one" {
     r.turn(look, .Key { key: .Enter })
     assert r.s.query == "nu delhi" && (r.s.place is .Search)
 }
+
+fn answer(text: str, from: u64, n: u64) -> News {
+    .Found { text: text.clone(), from, songs: [Song { uri: "spotify:track:$text${from + i}", name: "$i" } for i in 0..n], more: true, trouble: "",
+        shelves: [Shelf { name: "Artists", cards: [Card { uri: "spotify:artist:$text${from + i}", name: "$i" } for i in 0..n] }] }
+}
+
+test "a search shows what its first letters found, keeps what it found, and goes on where one kind ends" {
+    let s = State { w: 1200.0, h: 800.0 }
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Query("tame"), mut cmds)
+    on(mut s, .Query("tame impala"), mut cmds)
+    s.news(answer("tame", 0, 10), mut cmds)
+    assert s.found.text == "tame" && s.found.busy && s.row_count() == 5
+    s.news(answer("tame impala", 0, 10), mut cmds)
+    assert s.found.text == "tame impala" && !s.found.busy
+    // Late, and further from what is asked.
+    s.news(answer("tame", 0, 10), mut cmds)
+    assert s.found.text == "tame impala"
+    s.asks = []
+    on(mut s, .Query("tame"), mut cmds)
+    assert s.found.text == "tame" && !s.found.busy && s.asks.is_empty()
+    on(mut s, .FindOnly("Artists"), mut cmds)
+    assert s.row_count() == 0 && s.asks.len() == 1 && s.asks[0] is .Find { from: 10, .. }
+    s.news(answer("tame", 10, 50), mut cmds)
+    assert s.found_shelf() is .Some(x) && x.cards.len() == 60 && !s.found.coming
+    s.asks = []
+    on(mut s, .Scroll(100_000.0), mut cmds)
+    assert s.asks.len() == 1 && s.asks[0] is .Find { from: 60, .. }
+    // The same again: there is no more.
+    s.news(answer("tame", 10, 50), mut cmds)
+    s.found.coming = true
+    s.news(answer("tame", 60, 0), mut cmds)
+    s.asks = []
+    on(mut s, .Scroll(100_000.0), mut cmds)
+    assert s.asks.is_empty() && !s.found.more
+    on(mut s, .FindOnly("Songs"), mut cmds)
+    assert s.row_count() == 60
+}

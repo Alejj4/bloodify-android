@@ -390,9 +390,10 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.go(.Search)
             s.find()
         }
-        .FoundWhole => {
-            s.found.whole = !s.found.whole
-            s.scroll_to(s.off())
+        .FindOnly(kind) => {
+            s.find_only = kind
+            s.scroll_to(0.0)
+            s.find_more()
         }
         .OwnVisuals => s.wishes.push(.Reveal(""))
         .ClearSongs => s.asks.push(.Kept { clear: true })
@@ -561,6 +562,7 @@ priv fn State.roll_on(mut s: State, mut cmds: ui.Cmds<Msg>) {
 priv fn State.scroll_to(mut s: State, y: f32) {
     let to = std.f32.clamp(y, 0.0, s.most())
     s.scroll.insert(s.place.key(), to)
+    s.find_more()
 }
 
 /// Works out which rows the page shows, and in which order: whenever its list has changed.
@@ -604,6 +606,7 @@ priv fn State.leave_search(mut s: State) {
     s.query = ""
     s.asking = false
     s.found = Found {}
+    s.find_only = ""
     if s.place is .Search { s.show((try s.back.pop()).ok() ?? .Home) }
 }
 
@@ -613,9 +616,33 @@ priv fn State.find(mut s: State) {
         s.found = Found {}
         return
     }
-    s.found.busy = true
-    s.asks.push(.Find { text: t })
+    if s.found.text == t && !s.found.busy && s.found.trouble.is_empty() { return }
     s.scroll.insert("search", 0.0)
+    if s.finds.find_index({ f => f.text == t }) is .Some(i) {
+        s.found = s.finds[i].clone()
+        s.find_more()
+        return
+    }
+    s.found.busy = true
+    s.asks.push(.Find { text: t, from: 0, count: FIND_FIRST })
+}
+
+/// Few at first, as they come sooner; more of them when one kind fills the page and its end comes near.
+const FIND_FIRST: u64 = 10
+const FIND_MORE: u64 = 50
+pub fn State.find_more(mut s: State) {
+    let f = s.found
+    if !(s.place is .Search) || s.find_only.is_empty() || f.busy || f.coming || !f.more || f.text.is_empty() || s.off() + 2.0 * s.main_h() < s.most() { return }
+    s.found.coming = true
+    s.asks.push(.Find { text: s.found.text.clone(), from: s.found.to, count: FIND_MORE })
+}
+
+/// Keeps what was found for the next time, the last searches only.
+pub fn State.keep_found(mut s: State) {
+    let t = s.found.text.clone()
+    s.finds.retain { f => f.text != t }
+    s.finds.push(Found { coming: false, busy: false, ..s.found.clone() })
+    if s.finds.len() > 24 { s.finds.drop_front(1) }
 }
 
 // Playing
