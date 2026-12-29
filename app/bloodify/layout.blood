@@ -222,7 +222,7 @@ pub fn State.page(s: State) -> Page {
             if !s.find_only.is_empty() {
                 let (k, size) = cards(w)
                 let n = if s.found_shelf() is .Some(x) { x.cards.len() } else { 0 }
-                return Page { hero: FIND_HERO + 16.0, rows: s.row_count(), shelves: [size + 74.0 for _ in 0..(n + k - 1) / k] }
+                return Page { hero: FIND_HERO + 16.0, rows: s.row_count(), shelves: [size + 74.0 for _ in 0..(n + k - 1) / k], end: if s.found.coming { 112.0 } else { 48.0 } }
             }
             Page { hero: FIND_HERO, head: if s.found.songs.is_empty() { 0.0 } else { 58.0 }, rows: s.row_count(), shelves: [shelf_height(w, x.cards.len(), false) for x in s.found.shelves] }
         }

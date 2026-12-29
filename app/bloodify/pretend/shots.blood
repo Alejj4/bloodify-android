@@ -192,6 +192,7 @@ priv fn screen_of(mut s: State, name: str) {
             s.query = "night"
             s.found = Found { text: "night", songs: [0, 5, 44, 35, 132], shelves: [Shelf { name: "Artists", cards: pretend_home()[2].cards.clone() }, Shelf { name: "Albums", cards: pretend_albums(18, 18) }, Shelf { name: "Playlists", cards: pretend_home()[0].cards.clone() }, Shelf { name: "Podcasts", cards: pretend_albums(3, 6) }] }
             s.find_only = if name == "search-albums" { "Albums" } else if name == "search-songs" { "Songs" } else { "" }
+            s.found.coming = name == "search-songs"
         }
         "lyrics" => {
             s.place = .List("spotify:playlist:p0")

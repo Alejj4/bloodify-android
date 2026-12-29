@@ -319,14 +319,14 @@ priv fn Desk.try_keys(mut d: Desk, mut s: librespot.Session, news: std.sync.Chan
     } }
 }
 
-/// Begins the search that waits, and tells what others have found. They run side by side, 0.15 seconds apart, so that
+/// Begins the search that waits, and tells what others have found. They run side by side, 0.3 seconds apart, so that
 /// something shows while one writes, and the last isn't held up by those before it.
 priv fn Desk.find_on(mut d: Desk, mut s: librespot.Session, news: std.sync.Channel<News>) needs { librespot.World } {
     let now = std.sys.Clock.now()
-    if d.find_next.clone() is .Some((text, from, count)) && now - d.find_at >= 150_000_000 {
+    if d.find_next.clone() is .Some((text, from, count)) && now - d.find_at >= 300_000_000 {
         d.find_next = .None
         d.find_at = now
-        if d.finding.len() >= 6 { d.drop_finding(1) }
+        if d.finding.len() >= 4 { d.drop_finding(1) }
         d.finding.push(s.find_ahead(text, from, count))
     }
     let i = d.finding.len()

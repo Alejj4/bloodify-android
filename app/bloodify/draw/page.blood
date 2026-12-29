@@ -90,7 +90,10 @@ fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
                         }
                     }
                 } else {
-                    v.spacer("end", .Fill, px(page.end))
+                    // More of what was found is on its way.
+                    if s.place is .Search && s.found.coming && !s.find_only.is_empty() {
+                        v.col("more", ui.Box { h: px(page.end), align: .Center, justify: .Center }) { v => spinner(mut v, "s", 36.0, ink(BLOOD)) }
+                    } else { v.spacer("end", .Fill, px(page.end)) }
                 }
             }
         }
