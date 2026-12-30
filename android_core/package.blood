@@ -1,0 +1,19 @@
+/// Native ARM64 Blood core library exported to Android (`libbloodify_core.so`).
+Package {
+    name: "android_core"
+    deps: [
+        Dep { name: "vorbis" }
+        Dep { name: "sound", allow_ffi: true }
+        Dep { name: "visuals" }
+        Dep { name: "librespot", allow_ffi: true }
+        Dep { name: "shader", source: .Blood }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio]
+    ffi: Ffi {
+        symbols: ["bf_*"]
+        common: Link {
+            c_sources: ["host.c"]
+            c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter"]
+        }
+    }
+}

@@ -30,7 +30,7 @@ priv const CEILING: f64 = 0.95
 priv const HOLD: u32 = 1100
 
 /// A value that eases to its target without a jump or a corner (a critically damped spring).
-@derive(Copy)
+@repr(C) @derive(Copy)
 priv struct Glide {
     now: f64 = 0.0
     speed: f64 = 0.0
@@ -58,6 +58,7 @@ priv const GAIN_W: f64 = 1.0 / (0.004 * RATE_F)
 /// 2 ms, for switching the limiter in and out.
 priv const DEPTH_W: f64 = 1.0 / (0.002 * RATE_F)
 
+@repr(C)
 priv struct Bell {
     db: Glide = Glide {}
     /// `tan(pi * hz / rate)`
@@ -98,7 +99,7 @@ priv fn Bell.glide(mut b: Bell) {
     }
 }
 
-@derive(Copy)
+@repr(C) @derive(Copy)
 priv struct Limiter {
     peak: f64 = 0.0
     hold: u32 = 0
@@ -140,6 +141,7 @@ priv fn Limiter.ride(mut m: Limiter, size: f64) -> f64 {
 }
 
 /// The equalizer. Make one for a stream of sound and pass every block through it, in order.
+@repr(C)
 pub struct Eq {
     priv pre: Glide
     /// The preamp as a factor.

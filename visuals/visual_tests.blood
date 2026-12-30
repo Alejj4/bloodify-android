@@ -32,8 +32,14 @@ test "the visuals that come with it are read" {
     for l in looks() {
         let v = Visual.read(l.source)?
         assert v.name() != "" && v.about() != "" && v.sliders().len() > 3
+        let g = v.glsl_es3()
+        assert g.starts_with("#version 300 es") && g.contains("void main()")
+        for mark in 70001u64..70007 {
+            let m: str = "$mark"
+            assert !g.contains(m)
+        }
         let packed = v.pack([], [], Signals {})?
-        assert packed.len() % 16 == 0 && packed.len() <= 4096
+        assert packed.len() % 16 == 0 && packed.len() <= 1024
     }
     assert Visual.read(STARTER)?.sliders().len() == 2
 }

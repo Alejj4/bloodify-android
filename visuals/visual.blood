@@ -15,6 +15,7 @@ pub struct Visual {
     priv shader: shader.Shader
     priv wgsl: str
     priv msl: str
+    priv glsl: str
     priv sounds: Vec<u64>
     priv blurs: bool
     priv keeps: bool
@@ -177,9 +178,539 @@ pub fn Visual.read(source: str) -> Visual fails { Problem } {
         msl = put_true(msl, 70001 + i, MSL_TRUE[i])
     }
     wgsl.push(WGSL_AFTER)
+    let glsl = msl_to_glsl_es3(msl)
     msl = msl.replace("  float pad0;\n};\nstatic_assert(sizeof(Frame) == 32, \"\");\n", MSL_FRAME)
     msl.push(msl_entry(msl))
-    Visual { shader: move made, wgsl, msl, sounds, blurs: source.contains("glow("), keeps: source.contains("glow(") || source.contains("last("), crisp: source.contains("// @crisp") }
+    Visual { shader: move made, wgsl, msl, glsl, sounds, blurs: source.contains("glow("), keeps: source.contains("glow(") || source.contains("last("), crisp: source.contains("// @crisp") }
+}
+
+/// Full-screen triangle vertex shader for OpenGL ES 3.00.
+pub const VIS_GLSL_ES3_VS: str = "#version 300 es
+precision highp float;
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+"
+
+/// Dithered 8-bit blit fragment shader for OpenGL ES 3.00 (matches SHOW_MSL / SHOW_WGSL).
+pub const SHOW_GLSL_ES3_FS: str = "#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D u_picture;
+uniform uint u_count;
+out vec4 _frag_color;
+float show_noise(uvec2 p, uint n) {
+  uint h = (p.x * 1597334677u) ^ (p.y * 3812015801u) ^ (n * 2798796415u);
+  h = (h ^ (h >> 16u)) * 1664525u + 1013904223u;
+  h ^= h >> 15u;
+  h *= 2246822519u;
+  h ^= h >> 13u;
+  return float(h >> 8u) / 16777216.0;
+}
+void main() {
+  vec2 sz = vec2(textureSize(u_picture, 0));
+  vec2 uv = gl_FragCoord.xy / max(sz, vec2(1.0));
+  vec3 c = clamp(textureLod(u_picture, uv, 0.0).rgb, vec3(0.0), vec3(1.0));
+  uvec2 p = uvec2(gl_FragCoord.xy);
+  vec3 n = vec3(show_noise(p, u_count * 3u), show_noise(p, u_count * 3u + 1u), show_noise(p, u_count * 3u + 2u));
+  _frag_color = vec4(c + (n - 0.5) / 255.0, 1.0);
+}
+"
+
+priv const GLSL_PREAMBLE: str = "#version 300 es
+precision highp float;
+precision highp int;
+out vec4 _frag_color;
+
+struct Frame {
+  vec2 resolution;
+  float time;
+  float dpr;
+  vec2 pointer;
+  float seed;
+  float past;
+};
+
+uniform vec4 _cb_frame[2];
+uniform vec4 _cb_params[64];
+uniform highp sampler2D vis_last;
+uniform highp sampler2D vis_heard;
+
+float _s_sel(float a, float b, bool c) { return c ? b : a; }
+vec2 _s_sel(vec2 a, vec2 b, bool c) { return c ? b : a; }
+vec2 _s_sel(vec2 a, vec2 b, bvec2 c) { return vec2(c.x ? b.x : a.x, c.y ? b.y : a.y); }
+vec3 _s_sel(vec3 a, vec3 b, bool c) { return c ? b : a; }
+vec3 _s_sel(vec3 a, vec3 b, bvec3 c) { return vec3(c.x ? b.x : a.x, c.y ? b.y : a.y, c.z ? b.z : a.z); }
+vec4 _s_sel(vec4 a, vec4 b, bool c) { return c ? b : a; }
+vec4 _s_sel(vec4 a, vec4 b, bvec4 c) { return vec4(c.x ? b.x : a.x, c.y ? b.y : a.y, c.z ? b.z : a.z, c.w ? b.w : a.w); }
+int _s_sel(int a, int b, bool c) { return c ? b : a; }
+ivec2 _s_sel(ivec2 a, ivec2 b, bool c) { return c ? b : a; }
+ivec2 _s_sel(ivec2 a, ivec2 b, bvec2 c) { return ivec2(c.x ? b.x : a.x, c.y ? b.y : a.y); }
+ivec3 _s_sel(ivec3 a, ivec3 b, bool c) { return c ? b : a; }
+ivec3 _s_sel(ivec3 a, ivec3 b, bvec3 c) { return ivec3(c.x ? b.x : a.x, c.y ? b.y : a.y, c.z ? b.z : a.z); }
+ivec4 _s_sel(ivec4 a, ivec4 b, bool c) { return c ? b : a; }
+ivec4 _s_sel(ivec4 a, ivec4 b, bvec4 c) { return ivec4(c.x ? b.x : a.x, c.y ? b.y : a.y, c.z ? b.z : a.z, c.w ? b.w : a.w); }
+uint _s_sel(uint a, uint b, bool c) { return c ? b : a; }
+uvec2 _s_sel(uvec2 a, uvec2 b, bool c) { return c ? b : a; }
+uvec2 _s_sel(uvec2 a, uvec2 b, bvec2 c) { return uvec2(c.x ? b.x : a.x, c.y ? b.y : a.y); }
+uvec3 _s_sel(uvec3 a, uvec3 b, bool c) { return c ? b : a; }
+uvec3 _s_sel(uvec3 a, uvec3 b, bvec3 c) { return uvec3(c.x ? b.x : a.x, c.y ? b.y : a.y, c.z ? b.z : a.z); }
+uvec4 _s_sel(uvec4 a, uvec4 b, bool c) { return c ? b : a; }
+uvec4 _s_sel(uvec4 a, uvec4 b, bvec4 c) { return uvec4(c.x ? b.x : a.x, c.y ? b.y : a.y, c.z ? b.z : a.z, c.w ? b.w : a.w); }
+bool _s_sel(bool a, bool b, bool c) { return c ? b : a; }
+
+int _s_as_int(int x) { return x; }
+int _s_as_int(uint x) { return int(x); }
+int _s_as_int(float x) { return floatBitsToInt(x); }
+ivec2 _s_as_ivec2(ivec2 x) { return x; }
+ivec2 _s_as_ivec2(uvec2 x) { return ivec2(x); }
+ivec2 _s_as_ivec2(vec2 x) { return floatBitsToInt(x); }
+ivec3 _s_as_ivec3(ivec3 x) { return x; }
+ivec3 _s_as_ivec3(uvec3 x) { return ivec3(x); }
+ivec3 _s_as_ivec3(vec3 x) { return floatBitsToInt(x); }
+ivec4 _s_as_ivec4(ivec4 x) { return x; }
+ivec4 _s_as_ivec4(uvec4 x) { return ivec4(x); }
+ivec4 _s_as_ivec4(vec4 x) { return floatBitsToInt(x); }
+
+uint _s_as_uint(uint x) { return x; }
+uint _s_as_uint(int x) { return uint(x); }
+uint _s_as_uint(float x) { return floatBitsToUint(x); }
+uvec2 _s_as_uvec2(uvec2 x) { return x; }
+uvec2 _s_as_uvec2(ivec2 x) { return uvec2(x); }
+uvec2 _s_as_uvec2(vec2 x) { return floatBitsToUint(x); }
+uvec3 _s_as_uvec3(uvec3 x) { return x; }
+uvec3 _s_as_uvec3(ivec3 x) { return uvec3(x); }
+uvec3 _s_as_uvec3(vec3 x) { return floatBitsToUint(x); }
+uvec4 _s_as_uvec4(uvec4 x) { return x; }
+uvec4 _s_as_uvec4(ivec4 x) { return uvec4(x); }
+uvec4 _s_as_uvec4(vec4 x) { return floatBitsToUint(x); }
+
+float _s_as_float(float x) { return x; }
+float _s_as_float(int x) { return intBitsToFloat(x); }
+float _s_as_float(uint x) { return uintBitsToFloat(x); }
+vec2 _s_as_vec2(vec2 x) { return x; }
+vec2 _s_as_vec2(ivec2 x) { return intBitsToFloat(x); }
+vec2 _s_as_vec2(uvec2 x) { return uintBitsToFloat(x); }
+vec3 _s_as_vec3(vec3 x) { return x; }
+vec3 _s_as_vec3(ivec3 x) { return intBitsToFloat(x); }
+vec3 _s_as_vec3(uvec3 x) { return uintBitsToFloat(x); }
+vec4 _s_as_vec4(vec4 x) { return x; }
+vec4 _s_as_vec4(ivec4 x) { return intBitsToFloat(x); }
+vec4 _s_as_vec4(uvec4 x) { return uintBitsToFloat(x); }
+
+float rint(float x) { return roundEven(x); }
+vec2 rint(vec2 x) { return roundEven(x); }
+vec3 rint(vec3 x) { return roundEven(x); }
+vec4 rint(vec4 x) { return roundEven(x); }
+float fmin(float a, float b) { return min(a, b); }
+vec2 fmin(vec2 a, vec2 b) { return min(a, b); }
+vec3 fmin(vec3 a, vec3 b) { return min(a, b); }
+vec4 fmin(vec4 a, vec4 b) { return min(a, b); }
+float fmax(float a, float b) { return max(a, b); }
+vec2 fmax(vec2 a, vec2 b) { return max(a, b); }
+vec3 fmax(vec3 a, vec3 b) { return max(a, b); }
+vec4 fmax(vec4 a, vec4 b) { return max(a, b); }
+float atan2(float y, float x) { return atan(y, x); }
+vec2 atan2(vec2 y, vec2 x) { return atan(y, x); }
+vec3 atan2(vec3 y, vec3 x) { return atan(y, x); }
+vec4 atan2(vec4 y, vec4 x) { return atan(y, x); }
+float rsqrt(float x) { return inversesqrt(x); }
+vec2 rsqrt(vec2 x) { return inversesqrt(x); }
+vec3 rsqrt(vec3 x) { return inversesqrt(x); }
+vec4 rsqrt(vec4 x) { return inversesqrt(x); }
+
+float _s_len(float x) { return abs(x); }
+float _s_len(vec2 x) { return length(x); }
+float _s_len(vec3 x) { return length(x); }
+float _s_len(vec4 x) { return length(x); }
+float _s_dist(float a, float b) { return abs(a - b); }
+float _s_dist(vec2 a, vec2 b) { return distance(a, b); }
+float _s_dist(vec3 a, vec3 b) { return distance(a, b); }
+float _s_dist(vec4 a, vec4 b) { return distance(a, b); }
+
+uint popcount(uint x) {
+  x = x - ((x >> 1u) & 0x55555555u);
+  x = (x & 0x33333333u) + ((x >> 2u) & 0x33333333u);
+  return (((x + (x >> 4u)) & 0x0f0f0f0fu) * 0x01010101u) >> 24u;
+}
+uint reverse_bits(uint x) {
+  x = ((x >> 1u) & 0x55555555u) | ((x & 0x55555555u) << 1u);
+  x = ((x >> 2u) & 0x33333333u) | ((x & 0x33333333u) << 2u);
+  x = ((x >> 4u) & 0x0f0f0f0fu) | ((x & 0x0f0f0f0fu) << 4u);
+  x = ((x >> 8u) & 0x00ff00ffu) | ((x & 0x00ff00ffu) << 8u);
+  return (x >> 16u) | (x << 16u);
+}
+
+float _s_mod(float a, float b) { return a - b * trunc(a / b); }
+vec2 _s_mod(vec2 a, vec2 b) { return a - b * trunc(a / b); }
+vec2 _s_mod(vec2 a, float b) { return a - vec2(b) * trunc(a / vec2(b)); }
+vec2 _s_mod(float a, vec2 b) { return vec2(a) - b * trunc(vec2(a) / b); }
+vec3 _s_mod(vec3 a, vec3 b) { return a - b * trunc(a / b); }
+vec3 _s_mod(vec3 a, float b) { return a - vec3(b) * trunc(a / vec3(b)); }
+vec3 _s_mod(float a, vec3 b) { return vec3(a) - b * trunc(vec3(a) / b); }
+vec4 _s_mod(vec4 a, vec4 b) { return a - b * trunc(a / b); }
+vec4 _s_mod(vec4 a, float b) { return a - vec4(b) * trunc(a / vec4(b)); }
+vec4 _s_mod(float a, vec4 b) { return vec4(a) - b * trunc(vec4(a) / b); }
+int _s_mod(int a, int b) { return a % ((b == 0 || (a == (-2147483647 - 1) && b == -1)) ? 1 : b); }
+uint _s_mod(uint a, uint b) { return a % (b == 0u ? 1u : b); }
+int _s_div(int a, int b) { return a / ((b == 0 || (a == (-2147483647 - 1) && b == -1)) ? 1 : b); }
+uint _s_div(uint a, uint b) { return a / (b == 0u ? 1u : b); }
+
+int _s_add(int a, int b) { return int(uint(a) + uint(b)); }
+ivec2 _s_add(ivec2 a, ivec2 b) { return ivec2(uvec2(a) + uvec2(b)); }
+ivec3 _s_add(ivec3 a, ivec3 b) { return ivec3(uvec3(a) + uvec3(b)); }
+ivec4 _s_add(ivec4 a, ivec4 b) { return ivec4(uvec4(a) + uvec4(b)); }
+int _s_sub(int a, int b) { return int(uint(a) - uint(b)); }
+ivec2 _s_sub(ivec2 a, ivec2 b) { return ivec2(uvec2(a) - uvec2(b)); }
+ivec3 _s_sub(ivec3 a, ivec3 b) { return ivec3(uvec3(a) - uvec3(b)); }
+ivec4 _s_sub(ivec4 a, ivec4 b) { return ivec4(uvec4(a) - uvec4(b)); }
+int _s_mul(int a, int b) { return int(uint(a) * uint(b)); }
+ivec2 _s_mul(ivec2 a, ivec2 b) { return ivec2(uvec2(a) * uvec2(b)); }
+ivec3 _s_mul(ivec3 a, ivec3 b) { return ivec3(uvec3(a) * uvec3(b)); }
+ivec4 _s_mul(ivec4 a, ivec4 b) { return ivec4(uvec4(a) * uvec4(b)); }
+int _s_neg(int a) { return int(0u - uint(a)); }
+ivec2 _s_neg(ivec2 a) { return ivec2(uvec2(0u) - uvec2(a)); }
+ivec3 _s_neg(ivec3 a) { return ivec3(uvec3(0u) - uvec3(a)); }
+ivec4 _s_neg(ivec4 a) { return ivec4(uvec4(0u) - uvec4(a)); }
+
+float _s_sign(float x) { return x > 0.0 ? 1.0 : (x < 0.0 ? -1.0 : 0.0); }
+vec2 _s_sign(vec2 x) { return vec2(_s_sign(x.x), _s_sign(x.y)); }
+vec3 _s_sign(vec3 x) { return vec3(_s_sign(x.x), _s_sign(x.y), _s_sign(x.z)); }
+vec4 _s_sign(vec4 x) { return vec4(_s_sign(x.x), _s_sign(x.y), _s_sign(x.z), _s_sign(x.w)); }
+int _s_sign(int x) { return (x > 0 ? 1 : 0) - (x < 0 ? 1 : 0); }
+
+int _s_i32(float x) { return isnan(x) ? 0 : (x >= 2147483648.0 ? 0x7fffff80 : (x <= -2147483648.0 ? (-2147483647 - 1) : int(x))); }
+ivec2 _s_i32(vec2 x) { return ivec2(_s_i32(x.x), _s_i32(x.y)); }
+ivec3 _s_i32(vec3 x) { return ivec3(_s_i32(x.x), _s_i32(x.y), _s_i32(x.z)); }
+ivec4 _s_i32(vec4 x) { return ivec4(_s_i32(x.x), _s_i32(x.y), _s_i32(x.z), _s_i32(x.w)); }
+uint _s_u32(float x) { return (isnan(x) || x <= 0.0) ? 0u : (x >= 4294967296.0 ? 0xffffff00u : uint(x)); }
+uvec2 _s_u32(vec2 x) { return uvec2(_s_u32(x.x), _s_u32(x.y)); }
+uvec3 _s_u32(vec3 x) { return uvec3(_s_u32(x.x), _s_u32(x.y), _s_u32(x.z)); }
+uvec4 _s_u32(vec4 x) { return uvec4(_s_u32(x.x), _s_u32(x.y), _s_u32(x.z), _s_u32(x.w)); }
+
+uint _s_dot(uvec2 a, uvec2 b) { return a.x * b.x + a.y * b.y; }
+uint _s_dot(uvec3 a, uvec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+uint _s_dot(uvec4 a, uvec4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+int _s_dot(ivec2 a, ivec2 b) { return int(_s_dot(uvec2(a), uvec2(b))); }
+int _s_dot(ivec3 a, ivec3 b) { return int(_s_dot(uvec3(a), uvec3(b))); }
+int _s_dot(ivec4 a, ivec4 b) { return int(_s_dot(uvec4(a), uvec4(b))); }
+
+vec4 _vis_sample_last(vec2 uv, float lod) {
+  return textureLod(vis_last, vec2(uv.x, 1.0 - uv.y), lod);
+}
+float vis_float(Frame f, uint i) {
+  uint idx = i >> 2u;
+  vec4 v = texelFetch(vis_heard, ivec2(int(idx & 63u), int(idx >> 6u)), 0);
+  uint lane = i & 3u;
+  return lane == 0u ? v.x : (lane == 1u ? v.y : (lane == 2u ? v.z : v.w));
+}
+vec2 vis_waves(Frame f, float x) {
+  float i = clamp(x, 0.0, 1.0) * 255.0;
+  uint a = uint(i);
+  uint b = min(a + 1u, 255u);
+  return mix(vec2(vis_float(f, 128u + a * 2u), vis_float(f, 129u + a * 2u)),
+             vec2(vis_float(f, 128u + b * 2u), vis_float(f, 129u + b * 2u)), fract(i));
+}
+float vis_past(Frame f, float x, float seconds) {
+  float i = clamp(x, 0.0, 1.0) * 63.0;
+  float r = clamp(seconds * 43.06640625 - f.past, 0.0, 126.0);
+  uint a = uint(i);
+  uint b = min(a + 1u, 63u);
+  uint t = 640u + uint(r) * 64u;
+  uint u = t + 64u;
+  return mix(mix(vis_float(f, t + a), vis_float(f, t + b), fract(i)),
+             mix(vis_float(f, u + a), vis_float(f, u + b), fract(i)), fract(r));
+}
+vec4 vis_glow(Frame f, vec2 uv, float size) {
+  vec2 full = vec2(textureSize(vis_last, 0));
+  float max_lod = max(floor(log2(max(full.x, full.y))), 0.0);
+  float lod = clamp(log2(max(size * min(full.x, full.y), 1.0)), 0.0, max_lod);
+  vec2 s = exp2(lod) / full * 0.53;
+  vec2 t = vec2(s.x, -s.y);
+  return (_vis_sample_last(uv + s, lod) + _vis_sample_last(uv - s, lod)
+    + _vis_sample_last(uv + t, lod) + _vis_sample_last(uv - t, lod)) * 0.25;
+}
+"
+
+priv fn is_ident_ch(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn glsl_map_type(msl_ty: str) -> str {
+    match msl_ty {
+        "float2" => "vec2"
+        "float3" | "packed_float3" => "vec3"
+        "float4" => "vec4"
+        "int2" => "ivec2"
+        "int3" => "ivec3"
+        "int4" => "ivec4"
+        "uint2" => "uvec2"
+        "uint3" => "uvec3"
+        "uint4" => "uvec4"
+        "bool2" => "bvec2"
+        "bool3" => "bvec3"
+        "bool4" => "bvec4"
+        _ => msl_ty.clone()
+    }
+}
+
+priv fn glsl_load_field(ty: str, off: u64) -> str {
+    let reg = off / 16
+    let lane = (off % 16) / 4
+    let comp = match lane { 0 => "x", 1 => "y", 2 => "z", _ => "w" }
+    match ty {
+        "float" => "_cb_params[$reg].$comp"
+        "vec2" => if lane == 0 { "_cb_params[$reg].xy" } else { "_cb_params[$reg].zw" }
+        "vec3" => "_cb_params[$reg].xyz"
+        "vec4" => "_cb_params[$reg]"
+        "uint" => "floatBitsToUint(_cb_params[$reg].$comp)"
+        "int" => "floatBitsToInt(_cb_params[$reg].$comp)"
+        "bool" => "(floatBitsToUint(_cb_params[$reg].$comp) != 0u)"
+        "uvec2" => if lane == 0 { "floatBitsToUint(_cb_params[$reg].xy)" } else { "floatBitsToUint(_cb_params[$reg].zw)" }
+        "uvec3" => "floatBitsToUint(_cb_params[$reg].xyz)"
+        "uvec4" => "floatBitsToUint(_cb_params[$reg])"
+        "ivec2" => if lane == 0 { "floatBitsToInt(_cb_params[$reg].xy)" } else { "floatBitsToInt(_cb_params[$reg].zw)" }
+        "ivec3" => "floatBitsToInt(_cb_params[$reg].xyz)"
+        "ivec4" => "floatBitsToInt(_cb_params[$reg])"
+        _ => "_cb_params[$reg].$comp"
+    }
+}
+
+/// Token-aware MSL-to-GLSL ES 3.00 rewrite for one line: replaces vector types, strips `f` float suffixes, maps `select`/`as_type`.
+priv fn glsl_rewrite_line(src: str) -> str {
+    let s = src
+        .replace("constant Frame &_f", "Frame _f")
+        .replace("constant Params &_p", "Params _p")
+        .replace("thread uint &_b", "inout uint _b")
+        .replace("static inline ", "")
+        .replace("static ", "")
+        .replace("constant ", "const ")
+        .replace("packed_float3", "vec3")
+        .replace("alignas(16) ", "")
+        .replace("as_type<int>(", "_s_as_int(")
+        .replace("as_type<int2>(", "_s_as_ivec2(")
+        .replace("as_type<int3>(", "_s_as_ivec3(")
+        .replace("as_type<int4>(", "_s_as_ivec4(")
+        .replace("as_type<uint>(", "_s_as_uint(")
+        .replace("as_type<uint2>(", "_s_as_uvec2(")
+        .replace("as_type<uint3>(", "_s_as_uvec3(")
+        .replace("as_type<uint4>(", "_s_as_uvec4(")
+        .replace("as_type<float>(", "_s_as_float(")
+        .replace("as_type<float2>(", "_s_as_vec2(")
+        .replace("as_type<float3>(", "_s_as_vec3(")
+        .replace("as_type<float4>(", "_s_as_vec4(")
+        .replace("_f.last.sample(vis_smooth, v0, level(0.0f))", "_vis_sample_last(v0, 0.0)")
+        .replace("(void)", "// (void)")
+    let out = std.bytes.Bytes.with_capacity(s.len() + 32)
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let c = s.byte(i)
+        // Number literal: skip hex untouched, strip trailing f/F on decimal/float literals.
+        if is_digit(c) && (i == 0 || !is_ident_ch(s.byte(i - 1))) {
+            if c == '0' && i + 1 < n && (s.byte(i + 1) == 'x' || s.byte(i + 1) == 'X') {
+                out.push_byte(c)
+                out.push_byte(s.byte(i + 1))
+                i += 2
+                while i < n && is_ident_ch(s.byte(i)) {
+                    out.push_byte(s.byte(i))
+                    i += 1
+                }
+                continue
+            }
+            let j = i
+            let has_dot_or_exp = false
+            while j < n && is_digit(s.byte(j)) { j += 1 }
+            if j < n && s.byte(j) == '.' {
+                has_dot_or_exp = true
+                j += 1
+                while j < n && is_digit(s.byte(j)) { j += 1 }
+            }
+            if j < n && (s.byte(j) == 'e' || s.byte(j) == 'E') {
+                has_dot_or_exp = true
+                j += 1
+                if j < n && (s.byte(j) == '+' || s.byte(j) == '-') { j += 1 }
+                while j < n && is_digit(s.byte(j)) { j += 1 }
+            }
+            out.push_str(s[i..j])
+            if has_dot_or_exp && j < n && (s.byte(j) == 'f' || s.byte(j) == 'F') && (j + 1 == n || !is_ident_ch(s.byte(j + 1))) {
+                i = j + 1
+            } else {
+                i = j
+            }
+            continue
+        }
+        // Identifier token: map MSL vector types and `select`.
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+            let j = i + 1
+            while j < n && is_ident_ch(s.byte(j)) { j += 1 }
+            let tok = s[i..j]
+            let mapped = match tok {
+                "float2" => "vec2"
+                "float3" => "vec3"
+                "float4" => "vec4"
+                "int2" => "ivec2"
+                "int3" => "ivec3"
+                "int4" => "ivec4"
+                "uint2" => "uvec2"
+                "uint3" => "uvec3"
+                "uint4" => "uvec4"
+                "bool2" => "bvec2"
+                "bool3" => "bvec3"
+                "bool4" => "bvec4"
+                "select" => "_s_sel"
+                "thread" => ""
+                _ => tok
+            }
+            out.push_str(mapped)
+            i = j
+            continue
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    glsl_vec_cmp(out.to_str() catch { _ => s })
+}
+
+/// Rewrites GLSL-forbidden vector relational ops (`lhs <= vec3(...)`, `<`, `>=`, `>`) to `lessThanEqual(lhs, vec3(...))` etc.
+priv fn glsl_vec_cmp(s: str) -> str {
+    let ops: [(str, str); 4] = [
+        (" <= ", "lessThanEqual"),
+        (" >= ", "greaterThanEqual"),
+        (" < ", "lessThan"),
+        (" > ", "greaterThan"),
+    ]
+    let vtypes: [str; 9] = ["vec2(", "vec3(", "vec4(", "ivec2(", "ivec3(", "ivec4(", "uvec2(", "uvec3(", "uvec4("]
+    let cur = s.clone()
+    for (op, fn_name) in ops {
+        let pos: u64 = 0
+        while pos < cur.len() {
+            let at = (try cur.find_from(op, pos)).ok() ?? break
+            let rhs_start = at + op.len()
+            let is_vec_rhs = false
+            for vt in vtypes {
+                if rhs_start + vt.len() <= cur.len() && cur[rhs_start..rhs_start + vt.len()] == vt {
+                    is_vec_rhs = true
+                    break
+                }
+            }
+            if !is_vec_rhs {
+                pos = rhs_start
+                continue
+            }
+            // Walk left over simple expression (ident/member/parens)
+            let lhs_start = at
+            let depth: u64 = 0
+            while lhs_start > 0 {
+                let ch = cur.byte(lhs_start - 1)
+                if ch == ')' { depth += 1; lhs_start -= 1 }
+                else if ch == '(' {
+                    if depth == 0 { break }
+                    depth -= 1; lhs_start -= 1
+                } else if depth > 0 || is_ident_ch(ch) || ch == '.' { lhs_start -= 1 }
+                else { break }
+            }
+            // Walk right over vecN(...) call
+            let rhs_end = rhs_start
+            while rhs_end < cur.len() && cur.byte(rhs_end) != '(' { rhs_end += 1 }
+            if rhs_end < cur.len() {
+                let d: u64 = 1
+                rhs_end += 1
+                while rhs_end < cur.len() && d > 0 {
+                    let ch = cur.byte(rhs_end)
+                    if ch == '(' { d += 1 }
+                    else if ch == ')' { d -= 1 }
+                    rhs_end += 1
+                }
+            }
+            let lhs = cur[lhs_start..at].trim()
+            let rhs = cur[rhs_start..rhs_end].trim()
+            let next = "${cur[0..lhs_start]}$fn_name($lhs, $rhs)${cur[rhs_end..]}"
+            pos = lhs_start + fn_name.len() + lhs.len() + rhs.len() + 4
+            cur = next
+        }
+    }
+    cur
+}
+
+priv fn msl_to_glsl_es3(msl: str) -> str {
+    let out: str = GLSL_PREAMBLE.clone()
+    let p_types: Vec<str> = []
+    let p_offsets: Vec<u64> = []
+    let in_params = false
+    for raw_line in msl.split("\n") {
+        let t = raw_line.trim()
+        if t.starts_with("struct ") && t.contains("Params {") { in_params = true; continue }
+        if in_params {
+            if t == "};" { in_params = false; continue }
+            if t.contains(" f_") {
+                let clean = t.replace("alignas(16) ", "")
+                let sp = clean.find(" ") ?? 0
+                if sp > 0 { p_types.push(glsl_map_type(clean[0..sp].clone())) }
+            }
+        }
+        if t.starts_with("static_assert(__builtin_offsetof(Params, f_") {
+            let eq = t.find(" == ") ?? 0
+            let cm = t.find(", \"\")") ?? 0
+            if eq > 0 && cm > eq + 4 {
+                let off = std.num.parse_u64(t[eq + 4..cm].trim()) ?? 0
+                p_offsets.push(off)
+            }
+        }
+    }
+
+    out.push("struct Params {\n")
+    if p_types.is_empty() {
+        out.push("  vec4 pad0;\n")
+    } else {
+        for i in 0..p_types.len() {
+            out.push("  ${p_types[i]} f_$i;\n")
+        }
+    }
+    out.push("};\nParams load_params() {\n  Params p;\n")
+    if p_types.is_empty() {
+        out.push("  p.pad0 = _cb_params[0];\n")
+    } else {
+        for i in 0..p_types.len() {
+            let off = if i < p_offsets.len() { p_offsets[i] } else { i * 16 }
+            out.push("  p.f_$i = ${glsl_load_field(p_types[i], off)};\n")
+        }
+    }
+    out.push("  return p;\n}\n\n")
+
+    let entry_call = "_sf_0(pos.xy / _f.resolution, pos.xy)"
+    let skip_helpers = true
+    let in_entry = false
+    for raw_line in msl.split("\n") {
+        let line = raw_line
+        if line.starts_with("static ") && line.contains("_sf_") { skip_helpers = false }
+        if line.starts_with("constant ") && line.contains(" _c") { skip_helpers = false }
+        if line.starts_with("vertex float4 shader_vs") { in_entry = true; continue }
+        if in_entry {
+            if line.contains("_sf_") && line.contains("pos.xy / _f.resolution") {
+                let a = line.find("_sf_") ?? 0
+                let b = line.find(", float4(0.0f)") ?? line.len()
+                if b > a { entry_call = glsl_rewrite_line(line[a..b].clone()) }
+            }
+            continue
+        }
+        if skip_helpers { continue }
+        if line.starts_with("static_assert") || line.starts_with("#define") || line.starts_with("#undef") { continue }
+        out.push(glsl_rewrite_line(line))
+        out.push("\n")
+    }
+
+    let has_loop = entry_call.contains("_b")
+    out.push("\nvoid main() {\n  Frame _f = Frame(_cb_frame[0].xy, _cb_frame[0].z, _cb_frame[0].w, _cb_frame[1].xy, _cb_frame[1].z, _cb_frame[1].w);\n  Params _p = load_params();\n  vec2 pos = vec2(gl_FragCoord.x, _f.resolution.y - gl_FragCoord.y);\n")
+    if has_loop { out.push("  uint _b = 0u;\n") }
+    out.push("  vec4 c = $entry_call;\n")
+    out.push("  vec3 rgb = vec3(isnan(c.r) ? 0.0 : clamp(c.r, 0.0, 60.0), isnan(c.g) ? 0.0 : clamp(c.g, 0.0, 60.0), isnan(c.b) ? 0.0 : clamp(c.b, 0.0, 60.0));\n")
+    out.push("  float alpha = isnan(c.a) ? 0.0 : clamp(c.a, -1000.0, 1000.0);\n")
+    out.push("  _frag_color = vec4(rgb, alpha);\n}\n")
+    out
 }
 
 /// The most work one pixel may ask for, loops counted once: words of the program that run, by a rough count. Loops are
@@ -372,6 +903,9 @@ pub fn Visual.wgsl(v: Visual) -> view str from { v } { v.wgsl }
 
 /// The same for Metal: `shader_vs`, `vis_fs`; buffers 0 (`pack_frame`, then the last picture and what the ear packs) and 1.
 pub fn Visual.msl(v: Visual) -> view str from { v } { v.msl }
+
+/// OpenGL ES 3.00 fragment shader for Android GPU visualizers.
+pub fn Visual.glsl_es3(v: Visual) -> view str from { v } { v.glsl }
 
 /// Its sliders, colours and switches, without the signals.
 pub fn Visual.sliders(v: Visual) -> Vec<shader.Param> {

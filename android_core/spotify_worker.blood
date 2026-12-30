@@ -1,0 +1,790 @@
+namespace android_core
+
+// Persistent Blood ARM64 Spotify (`librespot`) worker exposed via JSON RPC + Ogg byte stream.
+
+@derive(std.Json)
+priv struct SpotReq {
+    pub op: str = ""
+    pub uri: str = ""
+    pub query: str = ""
+    pub device_id: str = ""
+    pub context: str = ""
+    pub cmd: str = ""
+    pub val: u64 = 0
+    pub songs: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct TrackJson {
+    pub uri: str
+    pub name: str
+    pub artist: str
+    pub artist_uri: str
+    pub album: str
+    pub album_uri: str
+    pub ms: u64
+    pub cover: str
+    pub explicit: bool
+    pub has_lyrics: bool
+}
+
+@derive(std.Json)
+priv struct CardJson {
+    pub uri: str
+    pub name: str
+    pub by: str
+    pub note: str
+    pub cover: str
+}
+
+@derive(std.Json)
+priv struct ShelfJson {
+    pub uri: str
+    pub name: str
+    pub owner: str
+    pub length: u64
+    pub folder: str
+    pub cover: str
+    pub can_edit: bool
+}
+
+@derive(std.Json)
+priv struct VerseJson {
+    pub ms: u64
+    pub words: str
+}
+
+@derive(std.Json)
+priv struct LyricsJson {
+    pub timed: bool
+    pub source: str
+    pub lines: Vec<VerseJson>
+}
+
+@derive(std.Json)
+priv struct DeviceJson {
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub active: bool
+    pub volume: u32
+    pub is_me: bool
+}
+
+@derive(std.Json)
+priv struct PlayingJson {
+    pub active: bool = false
+    pub context: str = ""
+    pub song: str = ""
+    pub ms: u64 = 0
+    pub at_ms: u64 = 0
+    pub since_ms: i64 = 0
+    pub running: bool = false
+    pub shuffle: bool = false
+    pub repeat_all: bool = false
+    pub repeat_one: bool = false
+}
+
+@derive(std.Json)
+priv struct DevicesResp {
+    pub ok: bool = true
+    pub devices: Vec<DeviceJson> = []
+    pub elsewhere: PlayingJson = PlayingJson {}
+}
+
+@derive(std.Json)
+priv struct AuthResp {
+    pub ok: bool = true
+    pub user: str = ""
+    pub country: str = ""
+    pub plan: str = ""
+    pub url: str = ""
+    pub error: str = ""
+    pub error_kind: str = ""
+}
+
+@derive(std.Json)
+priv struct HomeResp {
+    pub ok: bool = true
+    pub recent: Vec<CardJson> = []
+    pub made_for_you: Vec<CardJson> = []
+    pub new_releases: Vec<CardJson> = []
+    pub error: str = ""
+}
+
+@derive(std.Json)
+priv struct LibraryResp {
+    pub ok: bool = true
+    pub playlists: Vec<ShelfJson> = []
+    pub albums: Vec<CardJson> = []
+    pub artists: Vec<CardJson> = []
+    pub liked_count: u64 = 0
+    pub error: str = ""
+}
+
+@derive(std.Json)
+priv struct ListResp {
+    pub ok: bool = true
+    pub uri: str = ""
+    pub name: str = ""
+    pub by: str = ""
+    pub about: str = ""
+    pub cover: str = ""
+    pub tracks: Vec<TrackJson> = []
+    pub albums: Vec<CardJson> = []
+    pub error: str = ""
+}
+
+@derive(std.Json)
+priv struct SearchResp {
+    pub ok: bool = true
+    pub songs: Vec<TrackJson> = []
+    pub albums: Vec<CardJson> = []
+    pub artists: Vec<CardJson> = []
+    pub playlists: Vec<CardJson> = []
+    pub error: str = ""
+}
+
+@derive(std.Json)
+priv struct SongOpenResp {
+    pub ok: bool = false
+    pub kbits: u32 = 0
+    pub len: u64 = 0
+    pub gain_db: f64 = 0.0
+    pub name: str = ""
+    pub error_kind: str = ""
+    pub error: str = ""
+}
+
+@derive(std.Json)
+priv struct SimpleResp {
+    pub ok: bool = true
+    pub value: u64 = 0
+    pub error: str = ""
+    pub error_kind: str = ""
+}
+
+priv fn best_cover(covers: [librespot.Cover]) -> str {
+    if covers.is_empty() { return "" }
+    let best = covers[covers.len() - 1].url.clone()
+    for c in covers {
+        if c.width >= 300 && c.width <= 640 { return c.url.clone() }
+    }
+    best
+}
+
+priv fn to_track_json(t: librespot.Track) -> TrackJson {
+    TrackJson {
+        uri: t.uri.text(),
+        name: t.name.clone(),
+        artist: std.text.join(t.artists, ", "),
+        artist_uri: if t.artist_uris.len() > 0 { t.artist_uris[0].text() } else { "" },
+        album: t.album.clone(),
+        album_uri: if t.album_uri is .Some(u) { u.text() } else { "" },
+        ms: t.ms,
+        cover: best_cover(t.covers),
+        explicit: t.explicit,
+        has_lyrics: t.has_lyrics,
+    }
+}
+
+priv fn to_card_json(c: librespot.Card) -> CardJson {
+    CardJson {
+        uri: c.uri.text(),
+        name: c.name.clone(),
+        by: c.by.clone(),
+        note: c.note.clone(),
+        cover: best_cover(c.covers),
+    }
+}
+
+priv fn error_kind_of(e: librespot.Error) -> str {
+    match e {
+        .KeyRefused => "key_refused"
+        .SignedOut => "signed_out"
+        .NeedsPremium => "needs_premium"
+        .NotAvailable { .. } => "not_available"
+        .Network { .. } => "network"
+        .Busy { .. } => "busy"
+        _ => "error"
+    }
+}
+
+priv fn resolve_tracks(mut s: librespot.Session, uris: Vec<librespot.Uri>, limit: u64) -> Vec<TrackJson> needs { librespot.World } {
+    let want: Vec<librespot.Uri> = []
+    let cap = std.num.min(uris.len(), limit)
+    for i in 0..cap { want.push(uris[i]) }
+    let out: Vec<TrackJson> = []
+    if want.is_empty() { return out }
+    if (try s.tracks(want)).ok() is .Some(ts) {
+        for x in ts {
+            if x is .Some(t) { out.push(to_track_json(t)) }
+        }
+    }
+    out
+}
+
+priv fn close_session(mut opt: Option<librespot.Session>) needs { librespot.World } {
+    if std.mem.replace(mut opt, .None) is .Some(s) { s.close() }
+}
+
+priv fn put_session(mut opt: Option<librespot.Session>, move s: librespot.Session) needs { librespot.World } {
+    if std.mem.replace(mut opt, .Some(move s)) is .Some(old) { old.close() }
+}
+
+priv fn cancel_login(mut opt: Option<librespot.BrowserLogin>) needs { std.sys.Net, std.sys.Poll } {
+    if std.mem.replace(mut opt, .None) is .Some(b) { b.cancel() }
+}
+
+priv fn put_login(mut opt: Option<librespot.BrowserLogin>, move b: librespot.BrowserLogin) needs { std.sys.Net, std.sys.Poll } {
+    if std.mem.replace(mut opt, .Some(move b)) is .Some(old) { old.cancel() }
+}
+
+priv fn close_song(mut opt: Option<librespot.Song>) needs { librespot.Web, librespot.Disk } {
+    if std.mem.replace(mut opt, .None) is .Some(g) { g.close() }
+}
+
+@export("bf_spot_worker_run")
+pub fn bf_spot_worker_run(cache_dir_bytes: [u8]) {
+    let cache_dir = std.text.from_utf8_lossy(cache_dir_bytes)
+    provide {
+        std.sys.Host,
+        CoreHost,
+        librespot.MacCalls,
+        librespot.Web.Mac,
+        librespot.Vault.Mac("bloodify", true),
+        librespot.Disk.Mac(cache_dir, 400_000_000),
+        librespot.Journal.Quiet,
+    } {
+        spot_worker_loop()
+    }
+}
+
+priv fn spot_worker_loop() needs { CoreHost, librespot.World } {
+    let sess: Option<librespot.Session> = .None
+    let login: Option<librespot.BrowserLogin> = .None
+    let song: Option<librespot.Song> = .None
+    let in_tmp: Vec<u8> = []
+    let ogg_buf: Vec<u8> = Vec.filled(65_536, 0)
+
+    loop {
+        let flag: i32 = 0
+        let a0: u64 = 0
+        let a1: u64 = 0
+        let a2: u64 = 0
+        let f0: f32 = 0.0
+        let f1: f32 = 0.0
+        let op = CoreHost.mb_wait(MB_SPOT, mut flag, mut a0, mut a1, mut a2, mut f0, mut f1)
+        if op == 0 {
+            close_song(mut song)
+            if move login is .Some(b) { b.cancel() }
+            if move sess is .Some(s) { s.close() }
+            CoreHost.mb_reply(MB_SPOT, 0, 0, 0, 0)
+            return
+        }
+        // Fast binary path: op == 2 -> read decrypted Ogg bytes from active Song
+        if op == 2 {
+            let cap = std.num.min(CoreHost.mb_out_bytes_cap(MB_SPOT), ogg_buf.len())
+            let ret: i64 = -2
+            let pos: u64 = 0
+            if std.mem.replace(mut song, .None) is .Some(g) {
+                match try g.read(mut ogg_buf[0..cap]) {
+                    .Ok(.Bytes(n)) => {
+                        let _ = CoreHost.mb_out_bytes_write(MB_SPOT, ogg_buf[0..n])
+                        ret = n.to_i64()
+                        pos = g.position()
+                    }
+                    .Ok(.Waiting) => {
+                        g.wait(40)
+                        ret = 0
+                        pos = g.position()
+                    }
+                    .Ok(.End) => {
+                        ret = -1
+                        pos = g.position()
+                    }
+                    .Err(_) => { ret = -2 }
+                }
+                song = .Some(move g)
+            }
+            CoreHost.mb_reply(MB_SPOT, ret, pos, 0, 0)
+            continue
+        }
+        // Fast seek path: op == 3 -> seek active Song to ms (a0)
+        if op == 3 {
+            let byte_off: u64 = 0
+            if std.mem.replace(mut song, .None) is .Some(g) {
+                byte_off = g.byte_at(a0)
+                g.seek(byte_off)
+                song = .Some(move g)
+            }
+            CoreHost.mb_reply(MB_SPOT, 1, byte_off, 0, 0)
+            continue
+        }
+        // Fast close song path: op == 4
+        if op == 4 {
+            close_song(mut song)
+            CoreHost.mb_reply(MB_SPOT, 1, 0, 0, 0)
+            continue
+        }
+
+        // Standard JSON RPC path: op == 1
+        let len = CoreHost.mb_in_bytes_len(MB_SPOT)
+        in_tmp.resize_u8(len, 0)
+        let _ = CoreHost.mb_in_bytes_copy(MB_SPOT, mut in_tmp)
+        let req_str = std.text.from_utf8_lossy(in_tmp)
+        let req = (try std.json.decode<SpotReq>(req_str)).ok() ?? SpotReq {}
+        let resp = handle_spot_rpc(req, mut sess, mut login, mut song)
+        let written = CoreHost.mb_out_bytes_write(MB_SPOT, std.bytes.of_str(resp))
+        CoreHost.mb_reply(MB_SPOT, written.to_i64(), 0, 0, 0)
+    }
+}
+
+priv fn handle_spot_rpc(
+    req: SpotReq,
+    mut sess: Option<librespot.Session>,
+    mut login: Option<librespot.BrowserLogin>,
+    mut song: Option<librespot.Song>
+) -> str needs { librespot.World } {
+    match req.op {
+        "signed_in_as" => {
+            let u = (try librespot.signed_in_as()).ok() ?? .None
+            std.json.encode(AuthResp { ok: true, user: u ?? "" })
+        }
+        "login_begin" => {
+            cancel_login(mut login)
+            match try librespot.BrowserLogin.begin() {
+                .Ok(b) => {
+                    let url = b.url.clone()
+                    put_login(mut login, move b)
+                    std.json.encode(AuthResp { ok: true, url })
+                }
+                .Err(e) => std.json.encode(AuthResp { ok: false, error: e.message(), error_kind: error_kind_of(e) })
+            }
+        }
+        "login_cancel" => {
+            cancel_login(mut login)
+            std.json.encode(SimpleResp { ok: true })
+        }
+        "login_wait" => {
+            let .Some(b) = std.mem.replace(mut login, .None) else {
+                return std.json.encode(AuthResp { ok: false, error: "no sign-in in progress" })
+            }
+            let tok = match try b.wait(10) {
+                .Ok(t) => t
+                .Err(e) => return std.json.encode(AuthResp { ok: false, error: e.message(), error_kind: error_kind_of(e) })
+            }
+            close_song(mut song)
+            close_session(mut sess)
+            match try librespot.Session.first(move tok) {
+                .Ok(s) => {
+                    s.listen()
+                    let acc = s.account()
+                    let resp = AuthResp { ok: true, user: acc.user.clone(), country: acc.country.clone(), plan: acc.plan.clone() }
+                    put_session(mut sess, move s)
+                    std.json.encode(resp)
+                }
+                .Err(e) => std.json.encode(AuthResp { ok: false, error: e.message(), error_kind: error_kind_of(e) })
+            }
+        }
+        "sign_out" => {
+            close_song(mut song)
+            cancel_login(mut login)
+            close_session(mut sess)
+            let _ = try librespot.sign_out()
+            std.json.encode(SimpleResp { ok: true })
+        }
+        "open_session" => {
+            if sess is .Some(s) {
+                let acc = s.account()
+                return std.json.encode(AuthResp { ok: true, user: acc.user.clone(), country: acc.country.clone(), plan: acc.plan.clone() })
+            }
+            match try librespot.Session.open() {
+                .Ok(s) => {
+                    s.listen()
+                    let acc = s.account()
+                    let resp = AuthResp { ok: true, user: acc.user.clone(), country: acc.country.clone(), plan: acc.plan.clone() }
+                    put_session(mut sess, move s)
+                    std.json.encode(resp)
+                }
+                .Err(e) => std.json.encode(AuthResp { ok: false, error: e.message(), error_kind: error_kind_of(e) })
+            }
+        }
+        "home" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(HomeResp { ok: false, error: "not signed in" })
+            }
+            let recent_cards: Vec<CardJson> = []
+            if (try s.recently_played()).ok() is .Some(recs) {
+                let uris: Vec<librespot.Uri> = []
+                for r in recs {
+                    if !uris.contains(r.uri) && uris.len() < 12 { uris.push(r.uri) }
+                }
+                if !uris.is_empty() {
+                    if (try s.cards(uris)).ok() is .Some(cs) {
+                        for c in cs { recent_cards.push(to_card_json(c)) }
+                    }
+                }
+            }
+            let mfy: Vec<CardJson> = []
+            if (try s.made_for_you()).ok() is .Some(cs) {
+                for c in cs { mfy.push(to_card_json(c)) }
+            }
+            let rels: Vec<CardJson> = []
+            if (try s.new_releases()).ok() is .Some(cs) {
+                for c in cs { rels.push(to_card_json(c)) }
+            }
+            put_session(mut sess, move s)
+            std.json.encode(HomeResp { ok: true, recent: recent_cards, made_for_you: mfy, new_releases: rels })
+        }
+        "library" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(LibraryResp { ok: false, error: "not signed in" })
+            }
+            let pls: Vec<ShelfJson> = []
+            if (try s.library()).ok() is .Some(lib) {
+                for p in lib.lists {
+                    pls.push(ShelfJson {
+                        uri: p.uri.text(),
+                        name: p.name.clone(),
+                        owner: p.owner.clone(),
+                        length: p.length,
+                        folder: p.folder.clone(),
+                        cover: best_cover(p.covers),
+                        can_edit: p.can_edit,
+                    })
+                }
+            }
+            let album_cards: Vec<CardJson> = []
+            if (try s.saved(.Album)).ok() is .Some(rows) {
+                let uris: Vec<librespot.Uri> = []
+                for r in rows {
+                    if uris.len() >= 40 { break }
+                    if (try librespot.Uri.parse(r.uri)).ok() is .Some(u) { uris.push(u) }
+                }
+                if !uris.is_empty() {
+                    if (try s.cards(uris)).ok() is .Some(cs) {
+                        for c in cs { album_cards.push(to_card_json(c)) }
+                    }
+                }
+            }
+            let artist_cards: Vec<CardJson> = []
+            if (try s.saved(.Artist)).ok() is .Some(rows) {
+                let uris: Vec<librespot.Uri> = []
+                for r in rows {
+                    if uris.len() >= 40 { break }
+                    if (try librespot.Uri.parse(r.uri)).ok() is .Some(u) { uris.push(u) }
+                }
+                if !uris.is_empty() {
+                    if (try s.cards(uris)).ok() is .Some(cs) {
+                        for c in cs { artist_cards.push(to_card_json(c)) }
+                    }
+                }
+            }
+            let liked_n: u64 = if (try s.liked()).ok() is .Some(rows) { rows.len() } else { 0 }
+            put_session(mut sess, move s)
+            std.json.encode(LibraryResp { ok: true, playlists: pls, albums: album_cards, artists: artist_cards, liked_count: liked_n })
+        }
+        "liked" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(ListResp { ok: false, error: "not signed in" })
+            }
+            let resp = match try s.liked() {
+                .Ok(rows) => {
+                    let uris: Vec<librespot.Uri> = []
+                    for r in rows {
+                        if uris.len() >= 150 { break }
+                        if (try librespot.Uri.parse(r.uri)).ok() is .Some(u) { uris.push(u) }
+                    }
+                    let ts = resolve_tracks(mut s, uris, 150)
+                    ListResp { ok: true, uri: "bloodify:liked", name: "Liked Songs", by: "${rows.len()} songs", tracks: ts }
+                }
+                .Err(e) => ListResp { ok: false, error: e.message() }
+            }
+            put_session(mut sess, move s)
+            std.json.encode(resp)
+        }
+        "playlist" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(ListResp { ok: false, error: "not signed in" })
+            }
+            let u = match try librespot.Uri.parse(req.uri) {
+                .Ok(x) => x
+                .Err(e) => { put_session(mut sess, move s); return std.json.encode(ListResp { ok: false, error: e.message() }) }
+            }
+            let resp = match try s.playlist(u, 0, 150) {
+                .Ok(p) => {
+                    let uris: Vec<librespot.Uri> = []
+                    for r in p.rows {
+                        if (try librespot.Uri.parse(r.uri)).ok() is .Some(tu) {
+                            if tu.kind is .Track | .Episode { uris.push(tu) }
+                        }
+                    }
+                    let ts = resolve_tracks(mut s, uris, 150)
+                    ListResp {
+                        ok: true,
+                        uri: p.uri.text(),
+                        name: p.name.clone(),
+                        by: p.owner.clone(),
+                        about: p.about.clone(),
+                        cover: best_cover(p.covers),
+                        tracks: ts,
+                    }
+                }
+                .Err(e) => ListResp { ok: false, error: e.message() }
+            }
+            put_session(mut sess, move s)
+            std.json.encode(resp)
+        }
+        "album" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(ListResp { ok: false, error: "not signed in" })
+            }
+            let u = match try librespot.Uri.parse(req.uri) {
+                .Ok(x) => x
+                .Err(e) => { put_session(mut sess, move s); return std.json.encode(ListResp { ok: false, error: e.message() }) }
+            }
+            let resp = match try s.album(u) {
+                .Ok(a) => {
+                    let ts = resolve_tracks(mut s, a.songs, 120)
+                    ListResp {
+                        ok: true,
+                        uri: a.uri.text(),
+                        name: a.name.clone(),
+                        by: std.text.join(a.artists, ", "),
+                        about: a.date.clone(),
+                        cover: best_cover(a.covers),
+                        tracks: ts,
+                    }
+                }
+                .Err(e) => ListResp { ok: false, error: e.message() }
+            }
+            put_session(mut sess, move s)
+            std.json.encode(resp)
+        }
+        "artist" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(ListResp { ok: false, error: "not signed in" })
+            }
+            let u = match try librespot.Uri.parse(req.uri) {
+                .Ok(x) => x
+                .Err(e) => { put_session(mut sess, move s); return std.json.encode(ListResp { ok: false, error: e.message() }) }
+            }
+            let resp = match try s.artist(u) {
+                .Ok(a) => {
+                    let ts = resolve_tracks(mut s, a.popular, 20)
+                    let al_uris: Vec<librespot.Uri> = []
+                    for x in a.albums { if al_uris.len() < 20 { al_uris.push(x) } }
+                    for x in a.singles { if al_uris.len() < 25 { al_uris.push(x) } }
+                    let al_cards: Vec<CardJson> = []
+                    if !al_uris.is_empty() {
+                        if (try s.cards(al_uris)).ok() is .Some(cs) {
+                            for c in cs { al_cards.push(to_card_json(c)) }
+                        }
+                    }
+                    ListResp {
+                        ok: true,
+                        uri: a.uri.text(),
+                        name: a.name.clone(),
+                        about: a.about.clone(),
+                        cover: best_cover(a.covers),
+                        tracks: ts,
+                        albums: al_cards,
+                    }
+                }
+                .Err(e) => ListResp { ok: false, error: e.message() }
+            }
+            put_session(mut sess, move s)
+            std.json.encode(resp)
+        }
+        "search" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(SearchResp { ok: false, error: "not signed in" })
+            }
+            let resp = match try s.find(req.query, 0, 25) {
+                .Ok(f) => SearchResp {
+                    ok: true,
+                    songs: [to_track_json(t) for t in f.songs],
+                    albums: [to_card_json(c) for c in f.albums],
+                    artists: [to_card_json(c) for c in f.artists],
+                    playlists: [to_card_json(c) for c in f.playlists],
+                }
+                .Err(e) => SearchResp { ok: false, error: e.message() }
+            }
+            put_session(mut sess, move s)
+            std.json.encode(resp)
+        }
+        "lyrics" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(LyricsJson { timed: false, source: "", lines: [] })
+            }
+            let out = if (try librespot.Uri.parse(req.uri)).ok() is .Some(u) {
+                if (try s.lyrics(u)).ok() is .Some(.Some(l)) {
+                    LyricsJson {
+                        timed: l.timed,
+                        source: l.source.clone(),
+                        lines: [VerseJson { ms: v.ms, words: v.words.clone() } for v in l.lines],
+                    }
+                } else { LyricsJson { timed: false, source: "", lines: [] } }
+            } else { LyricsJson { timed: false, source: "", lines: [] } }
+            put_session(mut sess, move s)
+            std.json.encode(out)
+        }
+        "like" | "unlike" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(SimpleResp { ok: false, error: "not signed in" })
+            }
+            let resp = if (try librespot.Uri.parse(req.uri)).ok() is .Some(u) {
+                let res = if req.op == "like" { try s.save([u]) } else { try s.unsave([u]) }
+                match res {
+                    .Ok(_) => SimpleResp { ok: true }
+                    .Err(e) => SimpleResp { ok: false, error: e.message() }
+                }
+            } else { SimpleResp { ok: false, error: "bad uri" } }
+            put_session(mut sess, move s)
+            std.json.encode(resp)
+        }
+        "song_open" => {
+            close_song(mut song)
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(SongOpenResp { ok: false, error_kind: "signed_out", error: "not signed in" })
+            }
+            let u = match try librespot.Uri.parse(req.uri) {
+                .Ok(x) => x
+                .Err(e) => { put_session(mut sess, move s); return std.json.encode(SongOpenResp { ok: false, error: e.message() }) }
+            }
+            let resp = match try s.song(u, .High) {
+                .Ok(g) => {
+                    let r = SongOpenResp {
+                        ok: true,
+                        kbits: g.kbits,
+                        len: g.len(),
+                        gain_db: g.gain.track_db.to_f64(),
+                        name: g.track.name.clone(),
+                    }
+                    song = .Some(move g)
+                    r
+                }
+                .Err(e) => SongOpenResp { ok: false, error_kind: error_kind_of(e), error: e.message() }
+            }
+            put_session(mut sess, move s)
+            std.json.encode(resp)
+        }
+        "devices" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(DevicesResp { ok: false })
+            }
+            let _ = s.events()
+            let devs = [DeviceJson { id: d.id.clone(), name: d.name.clone(), kind: d.kind.clone(), active: d.active, volume: d.volume, is_me: d.is_me } for d in s.devices()]
+            let els = if s.elsewhere() is .Some(p) {
+                PlayingJson {
+                    active: true, context: p.context.clone(), song: p.song.clone(),
+                    ms: p.ms, at_ms: p.at_ms, since_ms: p.since_ms, running: p.running,
+                    shuffle: p.shuffle, repeat_all: p.repeat_all, repeat_one: p.repeat_one,
+                }
+            } else { PlayingJson {} }
+            put_session(mut sess, move s)
+            std.json.encode(DevicesResp { ok: true, devices: devs, elsewhere: els })
+        }
+        "connect_play" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(SimpleResp { ok: false, error: "not signed in" })
+            }
+            let cmd = librespot.Command.Play {
+                context: req.context.clone(),
+                songs: req.songs.clone(),
+                song: req.uri.clone(),
+                index: req.val,
+                at_ms: 0,
+            }
+            let resp = match try s.tell_device(req.device_id, cmd) {
+                .Ok(_) => SimpleResp { ok: true }
+                .Err(e) => SimpleResp { ok: false, error: e.message(), error_kind: error_kind_of(e) }
+            }
+            put_session(mut sess, move s)
+            std.json.encode(resp)
+        }
+        "connect_cmd" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(SimpleResp { ok: false, error: "not signed in" })
+            }
+            let cmd: librespot.Command = match req.cmd {
+                "pause" => .Pause
+                "resume" => .Resume
+                "next" => .Next
+                "prev" => .Previous
+                "seek" => .Seek(req.val)
+                "shuffle" => .Shuffle(req.val != 0)
+                "repeat_off" => .Repeat { all: false, one: false }
+                "repeat_all" => .Repeat { all: true, one: false }
+                "repeat_one" => .Repeat { all: false, one: true }
+                "volume" => .Volume(req.val.to_u32())
+                _ => .Resume
+            }
+            let resp = match try s.tell_device(req.device_id, cmd) {
+                .Ok(_) => SimpleResp { ok: true }
+                .Err(e) => SimpleResp { ok: false, error: e.message(), error_kind: error_kind_of(e) }
+            }
+            put_session(mut sess, move s)
+            std.json.encode(resp)
+        }
+        "cache_size" => std.json.encode(SimpleResp { ok: true, value: librespot.Disk.size() })
+        "cache_clear" => {
+            librespot.Disk.clear()
+            std.json.encode(SimpleResp { ok: true, value: 0 })
+        }
+        _ => std.json.encode(SimpleResp { ok: false, error: "unknown op: ${req.op}" })
+    }
+}
+
+// ---- Caller-side @export wrappers for Spotify worker
+
+@export("bf_spot_rpc")
+pub fn bf_spot_rpc(req_json: [u8], mut out_json: [u8]) -> i64 needs { CoreHost } {
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    CoreHost.mb_call_bytes(MB_SPOT, 1, 0, 0, 0, 0, 0.0, 0.0, req_json, mut out_json, mut r0, mut r1, mut r2)
+}
+
+@export("bf_spot_song_read")
+pub fn bf_spot_song_read(mut out_ogg: [u8], mut out_pos: u64) -> i64 needs { CoreHost } {
+    let empty: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    let n = CoreHost.mb_call_bytes(MB_SPOT, 2, 0, 0, 0, 0, 0.0, 0.0, empty, mut out_ogg, mut r0, mut r1, mut r2)
+    out_pos = r0
+    n
+}
+
+@export("bf_spot_song_seek")
+pub fn bf_spot_song_seek(ms: u64) -> u64 needs { CoreHost } {
+    let e1: [u8; 0] = []
+    let e2: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    let _ = CoreHost.mb_call_bytes(MB_SPOT, 3, 0, ms, 0, 0, 0.0, 0.0, e1, mut e2, mut r0, mut r1, mut r2)
+    r0
+}
+
+@export("bf_spot_song_close")
+pub fn bf_spot_song_close() needs { CoreHost } {
+    let e1: [u8; 0] = []
+    let e2: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    let _ = CoreHost.mb_call_bytes(MB_SPOT, 4, 0, 0, 0, 0, 0.0, 0.0, e1, mut e2, mut r0, mut r1, mut r2)
+}
+
+@export("bf_spot_stop")
+pub fn bf_spot_stop() needs { CoreHost } {
+    let e1: [u8; 0] = []
+    let e2: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    let _ = CoreHost.mb_call_bytes(MB_SPOT, 0, 0, 0, 0, 0, 0.0, 0.0, e1, mut e2, mut r0, mut r1, mut r2)
+}

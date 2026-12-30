@@ -1,0 +1,562 @@
+namespace android_core
+
+pub shareable extern service CoreHost {
+    priv fn configure(vault_dir: [u8], cache_dir: [u8], os_ver: [u8], hooks_addr: u64) = "bf_host_configure"
+    priv fn cache_dir(mut out: [u8]) -> u64 = "bf_host_cache_dir"
+    priv fn mb_call_bytes(
+        kind: i32, op: i32, flag: i32, a0: u64, a1: u64, a2: u64, f0: f32, f1: f32,
+        in_p: [u8], mut out_p: [u8], mut r0: u64, mut r1: u64, mut r2: u64
+    ) -> i64 = "bf_mb_call_bytes"
+    priv fn mb_call_f32(
+        kind: i32, op: i32, flag: i32, a0: u64, a1: u64, a2: u64, f0: f32, f1: f32,
+        pcm_p: [f32], mut out_f: [f32], mut out_b: [u8], mut r0: u64, mut r1: u64, mut r2: u64
+    ) -> i64 = "bf_mb_call_f32"
+    priv fn mb_wait(kind: i32, mut flag: i32, mut a0: u64, mut a1: u64, mut a2: u64, mut f0: f32, mut f1: f32) -> i32 = "bf_mb_wait"
+    priv fn mb_in_bytes_len(kind: i32) -> u64 = "bf_mb_in_bytes_len"
+    priv fn mb_in_bytes_copy(kind: i32, mut dst: [u8]) -> u64 = "bf_mb_in_bytes_copy"
+    priv fn mb_in_f32_len(kind: i32) -> u64 = "bf_mb_in_f32_len"
+    priv fn mb_in_f32_copy(kind: i32, mut dst: [f32]) -> u64 = "bf_mb_in_f32_copy"
+    priv fn mb_out_bytes_cap(kind: i32) -> u64 = "bf_mb_out_bytes_cap"
+    priv fn mb_out_bytes_write(kind: i32, src: [u8]) -> u64 = "bf_mb_out_bytes_write"
+    priv fn mb_out_f32_write(kind: i32, src: [f32]) -> u64 = "bf_mb_out_f32_write"
+    priv fn mb_reply(kind: i32, ret: i64, r0: u64, r1: u64, r2: u64) = "bf_mb_reply"
+}
+
+pub const MB_VIS: i32 = 0
+pub const MB_VORBIS: i32 = 1
+pub const MB_SPOT: i32 = 2
+
+priv const FROM_COVER: str = "__cover"
+
+priv fn copy_out(src: [u8], mut dst: [u8]) -> u64 {
+    let n = std.num.min(src.len(), dst.len())
+    for i in 0..n { dst[i] = src[i] }
+    n
+}
+
+// ---- Core lifecycle & configuration
+
+@export("bf_core_version")
+pub fn bf_core_version() -> u32 { 240 }
+
+@export("bf_android_configure")
+pub fn bf_android_configure(vault_dir: [u8], cache_dir: [u8], os_ver: [u8], hooks_addr: u64) needs { CoreHost } {
+    CoreHost.configure(vault_dir, cache_dir, os_ver, hooks_addr)
+}
+
+// ---- 10-band RBJ Equalizer (runs lock-free & allocation-free directly on AAudio thread)
+
+@export("bf_eq_size")
+pub fn bf_eq_size() -> u64 { std.mem.size_of<sound.Eq>() }
+
+@export("bf_eq_init")
+pub fn bf_eq_init(mut eq: sound.Eq) { eq = sound.Eq.new() }
+
+@export("bf_eq_set_preamp")
+pub fn bf_eq_set_preamp(mut eq: sound.Eq, db: f64) { eq.set_preamp(db) }
+
+@export("bf_eq_set_band")
+pub fn bf_eq_set_band(mut eq: sound.Eq, band: u64, db: f64) {
+    if band < 10 { eq.set_band(band, db) }
+}
+
+@export("bf_eq_set_preset")
+pub fn bf_eq_set_preset(mut eq: sound.Eq, preset: u64) {
+    if preset < sound.PRESETS.len() { eq.set_preset(sound.PRESETS[preset]) }
+}
+
+@export("bf_eq_settle")
+pub fn bf_eq_settle(mut eq: sound.Eq) { eq.settle() }
+
+@export("bf_eq_process")
+pub fn bf_eq_process(mut eq: sound.Eq, mut samples: [f32]) {
+    let even = samples.len() - (samples.len() % 2)
+    if even > 0 { eq.process(mut samples[0..even]) }
+}
+
+@export("bf_eq_response_db")
+pub fn bf_eq_response_db(preamp: f64, bands: [f64], hz: f64) -> f64 {
+    let c = sound.Curve { preamp, bands: [0.0; 10] }
+    let n = std.num.min(bands.len(), 10)
+    for i in 0..n { c.bands[i] = bands[i] }
+    c.response_db(hz)
+}
+
+@export("bf_eq_preset_values")
+pub fn bf_eq_preset_values(preset: u64, mut out_preamp: f64, mut out_bands: [f64]) {
+    let idx = if preset < sound.PRESETS.len() { preset } else { 0 }
+    let c = sound.PRESETS[idx].curve()
+    out_preamp = c.preamp
+    let n = std.num.min(out_bands.len(), 10)
+    for i in 0..n { out_bands[i] = c.bands[i] }
+}
+
+// ---- Visualizers (stateless GLSL ES 3.00 compiler, metadata & cover palette extraction)
+
+@derive(std.Json)
+priv struct SliderJson {
+    pub name: str
+    pub label: str
+    pub min: f64
+    pub max: f64
+    pub step: f64
+    pub usual: f64
+    pub options: Vec<str>
+}
+
+@derive(std.Json)
+priv struct VisInfoJson {
+    pub id: str
+    pub name: str
+    pub about: str
+    pub blurs: bool
+    pub keeps: bool
+    pub crisp: bool
+    pub sliders: Vec<SliderJson>
+}
+
+@derive(std.Json)
+priv struct SettingKV {
+    pub name: str
+    pub value: str
+}
+
+priv fn build_sliders(v: visuals.Visual) -> Vec<SliderJson> {
+    let out: Vec<SliderJson> = []
+    let has_color = false
+    let uses_cover = false
+    for p in v.sliders() {
+        if p.control is .Color {
+            has_color = true
+            if p.default.contains("--cover") { uses_cover = true }
+        }
+    }
+    if has_color {
+        out.push(SliderJson {
+            name: FROM_COVER.clone(),
+            label: "Colours",
+            min: 0.0,
+            max: 1.0,
+            step: 1.0,
+            usual: if uses_cover { 1.0 } else { 0.0 },
+            options: ["Its own", "From the cover"],
+        })
+    }
+    for p in v.sliders() {
+        if p.control is .Toggle | .Choice {
+            let options: Vec<str> = if p.control is .Toggle { ["off", "on"] } else { p.options.clone() }
+            let usual: u64 = if p.control is .Toggle {
+                if p.default == "true" { 1 } else { 0 }
+            } else {
+                options.find_index({ o => o == p.default }) ?? 0
+            }
+            out.push(SliderJson {
+                name: p.name.clone(),
+                label: if p.label.is_empty() { p.name.clone() } else { p.label.clone() },
+                min: 0.0,
+                max: (options.len() - 1).to_f64(),
+                step: 1.0,
+                usual: usual.to_f64(),
+                options,
+            })
+        } else if p.control is .Knob | .Int | .Angle {
+            let def = std.num.parse_f64(p.default) ?? p.min
+            out.push(SliderJson {
+                name: p.name.clone(),
+                label: if p.label.is_empty() { p.name.clone() } else { p.label.clone() },
+                min: p.min,
+                max: p.max,
+                step: p.step,
+                usual: def,
+                options: [],
+            })
+        }
+    }
+    out
+}
+
+priv fn find_builtin_source(id: str) -> Option<str> {
+    for l in visuals.looks() {
+        if l.id == id { return .Some(l.source.clone()) }
+    }
+    .None
+}
+
+@export("bf_vis_list_json")
+pub fn bf_vis_list_json(mut out: [u8]) -> u64 {
+    let items: Vec<VisInfoJson> = []
+    for l in visuals.looks() {
+        if (try visuals.Visual.read(l.source)).ok() is .Some(v) {
+            items.push(VisInfoJson {
+                id: l.id.clone(),
+                name: v.name(),
+                about: v.about(),
+                blurs: v.blurs(),
+                keeps: v.keeps(),
+                crisp: v.crisp(),
+                sliders: build_sliders(v),
+            })
+        }
+    }
+    let json = std.json.encode(items)
+    copy_out(std.bytes.of_str(json), mut out)
+}
+
+@export("bf_vis_shader_vs")
+pub fn bf_vis_shader_vs(mut out: [u8]) -> u64 {
+    copy_out(std.bytes.of_str(visuals.VIS_GLSL_ES3_VS), mut out)
+}
+
+@export("bf_vis_show_fs")
+pub fn bf_vis_show_fs(mut out: [u8]) -> u64 {
+    copy_out(std.bytes.of_str(visuals.SHOW_GLSL_ES3_FS), mut out)
+}
+
+@export("bf_vis_compile")
+pub fn bf_vis_compile(id_or_src: [u8], is_source: i32, mut out_glsl: [u8], mut out_meta: [u8], mut out_err: [u8]) -> i32 {
+    let text = std.text.from_utf8_lossy(id_or_src)
+    let id = if is_source == 0 { text.clone() } else { "custom" }
+    let src = if is_source == 0 {
+        let .Some(s) = find_builtin_source(text) else {
+            let e = "unknown visualizer: $text"
+            let _ = copy_out(std.bytes.of_str(e), mut out_err)
+            return -1
+        }
+        s
+    } else {
+        text
+    }
+    let v = visuals.Visual.read(src) catch {
+        p => {
+            let msg = if p.line > 0 { "Line ${p.line}: ${p.what}" } else { p.what.clone() }
+            let _ = copy_out(std.bytes.of_str(msg), mut out_err)
+            return -1
+        }
+    }
+    let info = VisInfoJson {
+        id,
+        name: v.name(),
+        about: v.about(),
+        blurs: v.blurs(),
+        keeps: v.keeps(),
+        crisp: v.crisp(),
+        sliders: build_sliders(v),
+    }
+    let _ = copy_out(std.bytes.of_str(std.json.encode(info)), mut out_meta)
+    copy_out(std.bytes.of_str(v.glsl_es3().to_owned()), mut out_glsl).to_i32()
+}
+
+@export("bf_vis_cover_tokens")
+pub fn bf_vis_cover_tokens(rgba: [u8], mut out_json: [u8]) -> u64 {
+    let toks = visuals.cover_tokens(rgba)
+    let items = [SettingKV { name: t.name.clone(), value: t.value.clone() } for t in toks]
+    copy_out(std.bytes.of_str(std.json.encode(items)), mut out_json)
+}
+
+// ---- Visualizer worker (persistent Ear + Visual + parameter packer)
+
+priv fn dressed_settings(v: visuals.Visual, set: [shader.Setting], tokens: [shader.Setting]) -> Vec<shader.Setting> {
+    let out = [x.clone() for x in set if x.name != FROM_COVER]
+    let cover_idx: Option<u64> = .None
+    for i in 0..set.len() {
+        if set[i].name == FROM_COVER { cover_idx = .Some(i); break }
+    }
+    let .Some(ci) = cover_idx else { return out }
+    let on = set[ci].value == "1" || set[ci].value == "1.0"
+    let n: u64 = 0
+    for p in v.sliders() {
+        if !(p.control is .Color) { continue }
+        let want = if n == 0 { "--cover-dark" } else { "--cover-${(n - 1) % 3 + 1}" }
+        n += 1
+        if on && !p.default.contains("--cover") {
+            for t in tokens {
+                if t.name == want { out.push(shader.Setting { name: p.name.clone(), value: t.value.clone() }) }
+            }
+        } else if !on && p.default.contains("--cover") && p.default.contains("#") {
+            let at = p.default.find("#") ?? 0
+            if at + 7 <= p.default.len() {
+                out.push(shader.Setting { name: p.name.clone(), value: p.default[at..at + 7].clone() })
+            }
+        }
+    }
+    out
+}
+
+@export("bf_vis_worker_run")
+pub fn bf_vis_worker_run() needs { CoreHost } {
+    let ear = visuals.Ear.new()
+    let active: Option<visuals.Visual> = .None
+    let settings: Vec<shader.Setting> = []
+    let tokens: Vec<shader.Setting> = []
+    let heard: Vec<f32> = Vec.with_capacity(visuals.PACKED)
+    let pcm_tmp: Vec<f32> = Vec.with_capacity(8192)
+    let in_tmp: Vec<u8> = []
+    let out_tmp: Vec<u8> = Vec.with_capacity(1100)
+
+    loop {
+        let flag: i32 = 0
+        let a0: u64 = 0
+        let a1: u64 = 0
+        let a2: u64 = 0
+        let f0: f32 = 0.0
+        let f1: f32 = 0.0
+        let op = CoreHost.mb_wait(MB_VIS, mut flag, mut a0, mut a1, mut a2, mut f0, mut f1)
+        if op == 0 {
+            CoreHost.mb_reply(MB_VIS, 0, 0, 0, 0)
+            return
+        }
+        if op == 1 {
+            // SELECT visual (flag: 0=builtin id, 1=wgsl source)
+            let len = CoreHost.mb_in_bytes_len(MB_VIS)
+            in_tmp.resize_u8(len, 0)
+            let _ = CoreHost.mb_in_bytes_copy(MB_VIS, mut in_tmp)
+            let text = std.text.from_utf8_lossy(in_tmp)
+            let src = if flag == 0 { find_builtin_source(text) ?? "" } else { text }
+            if !src.is_empty() {
+                if (try visuals.Visual.read(src)).ok() is .Some(v) {
+                    active = .Some(move v)
+                    CoreHost.mb_reply(MB_VIS, 1, 0, 0, 0)
+                    continue
+                }
+            }
+            CoreHost.mb_reply(MB_VIS, -1, 0, 0, 0)
+            continue
+        }
+        if op == 2 {
+            // SET_SLIDERS (JSON array of SettingKV)
+            let len = CoreHost.mb_in_bytes_len(MB_VIS)
+            in_tmp.resize_u8(len, 0)
+            let _ = CoreHost.mb_in_bytes_copy(MB_VIS, mut in_tmp)
+            let s = std.text.from_utf8_lossy(in_tmp)
+            if (try std.json.decode<Vec<SettingKV>>(s)).ok() is .Some(kvs) {
+                settings = [shader.Setting { name: kv.name.clone(), value: kv.value.clone() } for kv in kvs]
+            }
+            CoreHost.mb_reply(MB_VIS, 1, 0, 0, 0)
+            continue
+        }
+        if op == 3 {
+            // SET_TOKENS (JSON array of SettingKV)
+            let len = CoreHost.mb_in_bytes_len(MB_VIS)
+            in_tmp.resize_u8(len, 0)
+            let _ = CoreHost.mb_in_bytes_copy(MB_VIS, mut in_tmp)
+            let s = std.text.from_utf8_lossy(in_tmp)
+            if (try std.json.decode<Vec<SettingKV>>(s)).ok() is .Some(kvs) {
+                tokens = [shader.Setting { name: kv.name.clone(), value: kv.value.clone() } for kv in kvs]
+            }
+            CoreHost.mb_reply(MB_VIS, 1, 0, 0, 0)
+            continue
+        }
+        if op == 4 {
+            // FORGET ear state
+            ear.forget()
+            CoreHost.mb_reply(MB_VIS, 1, 0, 0, 0)
+            continue
+        }
+        if op == 5 {
+            // STEP: a0=width, a1=height, a2=count, f0=time, f1=pace, in_f32=pcm, out_f32=heard(8832), out_b=frame(32)+params(<=1024)
+            let n_pcm = CoreHost.mb_in_f32_len(MB_VIS)
+            if n_pcm > 0 {
+                pcm_tmp = Vec.filled(n_pcm, 0.0)
+                let _ = CoreHost.mb_in_f32_copy(MB_VIS, mut pcm_tmp)
+                ear.hear(pcm_tmp)
+            }
+            ear.pack(mut heard)
+            let _ = CoreHost.mb_out_f32_write(MB_VIS, heard)
+            let sigs = ear.signals()
+            sigs.pace = f1
+            let frame = visuals.pack_frame(a0, a1, f0, a2, ear.past_part())
+            out_tmp.clear()
+            out_tmp.push_bytes(frame)
+            let params_len: u64 = 0
+            if active is .Some(v) {
+                let given = dressed_settings(v, settings, tokens)
+                if (try v.pack(given, tokens, sigs)).ok() is .Some(pb) {
+                    params_len = pb.len()
+                    out_tmp.push_bytes(pb)
+                }
+            }
+            let _ = CoreHost.mb_out_bytes_write(MB_VIS, out_tmp)
+            CoreHost.mb_reply(MB_VIS, 1, params_len, ear.heard(), 0)
+            continue
+        }
+        CoreHost.mb_reply(MB_VIS, -1, 0, 0, 0)
+    }
+}
+
+@export("bf_vis_select")
+pub fn bf_vis_select(id_or_src: [u8], is_source: i32) -> i32 needs { CoreHost } {
+    let empty: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    CoreHost.mb_call_bytes(MB_VIS, 1, is_source, 0, 0, 0, 0.0, 0.0, id_or_src, mut empty, mut r0, mut r1, mut r2).to_i32()
+}
+
+@export("bf_vis_set_sliders")
+pub fn bf_vis_set_sliders(json: [u8]) -> i32 needs { CoreHost } {
+    let empty: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    CoreHost.mb_call_bytes(MB_VIS, 2, 0, 0, 0, 0, 0.0, 0.0, json, mut empty, mut r0, mut r1, mut r2).to_i32()
+}
+
+@export("bf_vis_set_tokens")
+pub fn bf_vis_set_tokens(json: [u8]) -> i32 needs { CoreHost } {
+    let empty: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    CoreHost.mb_call_bytes(MB_VIS, 3, 0, 0, 0, 0, 0.0, 0.0, json, mut empty, mut r0, mut r1, mut r2).to_i32()
+}
+
+@export("bf_vis_forget")
+pub fn bf_vis_forget() needs { CoreHost } {
+    let empty: [u8; 0] = []
+    let empty2: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    let _ = CoreHost.mb_call_bytes(MB_VIS, 4, 0, 0, 0, 0, 0.0, 0.0, empty, mut empty2, mut r0, mut r1, mut r2)
+}
+
+@export("bf_vis_step")
+pub fn bf_vis_step(
+    pcm: [f32], width: u64, height: u64, time: f32, count: u64, pace: f32,
+    mut out_heard: [f32], mut out_uniforms: [u8], mut out_params_len: u64
+) -> i32 needs { CoreHost } {
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    let ok = CoreHost.mb_call_f32(MB_VIS, 5, 0, width, height, count, time, pace, pcm, mut out_heard, mut out_uniforms, mut r0, mut r1, mut r2)
+    out_params_len = r0
+    ok.to_i32()
+}
+
+@export("bf_vis_stop")
+pub fn bf_vis_stop() needs { CoreHost } {
+    let empty: [u8; 0] = []
+    let empty2: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    let _ = CoreHost.mb_call_bytes(MB_VIS, 0, 0, 0, 0, 0, 0.0, 0.0, empty, mut empty2, mut r0, mut r1, mut r2)
+}
+
+// ---- Ogg Vorbis 320 kbps streaming worker
+
+@export("bf_vorbis_worker_run")
+pub fn bf_vorbis_worker_run() needs { CoreHost } {
+    let dec = vorbis.Decoder.new()
+    let in_tmp: Vec<u8> = []
+    let pcm_out: Vec<f32> = Vec.with_capacity(8192)
+    loop {
+        let flag: i32 = 0
+        let a0: u64 = 0
+        let a1: u64 = 0
+        let a2: u64 = 0
+        let f0: f32 = 0.0
+        let f1: f32 = 0.0
+        let op = CoreHost.mb_wait(MB_VORBIS, mut flag, mut a0, mut a1, mut a2, mut f0, mut f1)
+        if op == 0 {
+            CoreHost.mb_reply(MB_VORBIS, 0, 0, 0, 0)
+            return
+        }
+        if op == 1 {
+            dec = vorbis.Decoder.new()
+            CoreHost.mb_reply(MB_VORBIS, 1, 0, 0, 0)
+            continue
+        }
+        if op == 2 {
+            let len = CoreHost.mb_in_bytes_len(MB_VORBIS)
+            if len > 0 {
+                in_tmp.resize_u8(len, 0)
+                let _ = CoreHost.mb_in_bytes_copy(MB_VORBIS, mut in_tmp)
+                dec.feed(in_tmp)
+            }
+            if flag != 0 { dec.finish() }
+            CoreHost.mb_reply(MB_VORBIS, 1, 0, 0, 0)
+            continue
+        }
+        if op == 3 {
+            dec.resync()
+            if a0 > 0 { dec.skip_to(a0) }
+            CoreHost.mb_reply(MB_VORBIS, 1, 0, 0, 0)
+            continue
+        }
+        if op == 4 {
+            // NEXT: decode one packet into out_f32
+            pcm_out.clear()
+            let st: i64 = 0
+            match try dec.next(mut pcm_out) {
+                .Ok(.NeedMore) => { st = 0 }
+                .Ok(.Started) => { st = 1 }
+                .Ok(.Frames(_)) => { st = 2 }
+                .Ok(.End) => { st = 3 }
+                .Err(_) => { st = -1 }
+            }
+            let written = if !pcm_out.is_empty() { CoreHost.mb_out_f32_write(MB_VORBIS, pcm_out) } else { 0 }
+            let rate: u64 = if dec.info() is .Some(i) { i.rate.to_u64() } else { 44100 }
+            let ch: u64 = if dec.info() is .Some(i) { i.channels } else { 2 }
+            let pos: u64 = dec.position() ?? 0
+            CoreHost.mb_reply(MB_VORBIS, st, written, (rate << 8) | (ch & 0xff), pos)
+            continue
+        }
+        CoreHost.mb_reply(MB_VORBIS, -1, 0, 0, 0)
+    }
+}
+
+@export("bf_vorbis_reset")
+pub fn bf_vorbis_reset() needs { CoreHost } {
+    let e1: [u8; 0] = []
+    let e2: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    let _ = CoreHost.mb_call_bytes(MB_VORBIS, 1, 0, 0, 0, 0, 0.0, 0.0, e1, mut e2, mut r0, mut r1, mut r2)
+}
+
+@export("bf_vorbis_feed")
+pub fn bf_vorbis_feed(bytes: [u8], is_eof: i32) needs { CoreHost } {
+    let e2: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    let _ = CoreHost.mb_call_bytes(MB_VORBIS, 2, is_eof, 0, 0, 0, 0.0, 0.0, bytes, mut e2, mut r0, mut r1, mut r2)
+}
+
+@export("bf_vorbis_resync")
+pub fn bf_vorbis_resync(skip_frame: u64) needs { CoreHost } {
+    let e1: [u8; 0] = []
+    let e2: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    let _ = CoreHost.mb_call_bytes(MB_VORBIS, 3, 0, skip_frame, 0, 0, 0.0, 0.0, e1, mut e2, mut r0, mut r1, mut r2)
+}
+
+/// Returns status: 0=NeedMore, 1=Started, 2=Frames, 3=End, -1=Error.
+@export("bf_vorbis_next")
+pub fn bf_vorbis_next(mut out_pcm: [f32], mut out_floats: u64, mut out_rate: u32, mut out_channels: u32, mut out_pos: u64) -> i32 needs { CoreHost } {
+    let e_in: [f32; 0] = []
+    let e_b: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    let st = CoreHost.mb_call_f32(MB_VORBIS, 4, 0, 0, 0, 0, 0.0, 0.0, e_in, mut out_pcm, mut e_b, mut r0, mut r1, mut r2)
+    out_floats = r0
+    out_rate = (r1 >> 8).to_u32()
+    out_channels = (r1 & 0xff).to_u32()
+    out_pos = r2
+    st.to_i32()
+}
+
+@export("bf_vorbis_stop")
+pub fn bf_vorbis_stop() needs { CoreHost } {
+    let e1: [u8; 0] = []
+    let e2: [u8; 0] = []
+    let r0: u64 = 0
+    let r1: u64 = 0
+    let r2: u64 = 0
+    let _ = CoreHost.mb_call_bytes(MB_VORBIS, 0, 0, 0, 0, 0, 0.0, 0.0, e1, mut e2, mut r0, mut r1, mut r2)
+}

@@ -1,0 +1,2 @@
+-keep class com.bloodify.android.core.BloodifyNative { *; }
+-keep class com.bloodify.android.core.NetBridge { *; }
