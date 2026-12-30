@@ -150,6 +150,7 @@ fun NowPlayingSheet(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(BloodifyColors.Back)
             .background(
                 Brush.verticalGradient(
                     listOf(
@@ -339,6 +340,20 @@ fun NowPlayingSheet(
                         color = BloodifyColors.Text
                     )
                     if (refused != null) {
+                        if (state.connectDevices.isNotEmpty()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                state.connectDevices.take(2).forEach { dev ->
+                                    Button(
+                                        onClick = { vm.playOnConnectDevice(dev.id, refused) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = BloodifyColors.Blood),
+                                        shape = RoundedCornerShape(999.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Play on ${dev.name}", fontFamily = Geist, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { vm.playViaSpotifyAppFallback(ctx, refused) },

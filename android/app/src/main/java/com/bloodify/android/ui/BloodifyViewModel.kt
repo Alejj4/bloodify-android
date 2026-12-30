@@ -121,6 +121,7 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
     private val visTap = AudioVisualizerTap()
 
     private var positionTicker: Job? = null
+    private var dealerTicker: Job? = null
     private var searchJob: Job? = null
     private var connectStartWallMs: Long = 0L
     private var connectBasePosMs: Long = 0L
@@ -136,6 +137,7 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(visuals = visList, coreVersion = ver) }
 
         startPositionTicker()
+        startDealerTicker()
         checkExistingSession()
         refreshCacheSize()
     }
@@ -143,6 +145,7 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
     override fun onCleared() {
         super.onCleared()
         positionTicker?.cancel()
+        dealerTicker?.cancel()
         localDecoder.stop()
         spotStreamer.stop()
         visTap.stop()
@@ -168,6 +171,19 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
                         _state.update { it.copy(positionMs = ms) }
                     }
                     PlaybackBackend.NONE -> {}
+                }
+            }
+        }
+    }
+
+    // Continuously pumps Blood librespot's Dealer WebSocket so Spotify Connect devices stay discovered live.
+    private fun startDealerTicker() {
+        dealerTicker?.cancel()
+        dealerTicker = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(2000)
+                if (_state.value.signedInUser != null) {
+                    refreshDevicesSync()
                 }
             }
         }
@@ -519,9 +535,14 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
 
             val kind = opened.optString("error_kind", "error")
             if (kind == "key_refused") {
-                // Spotify server blocked direct audio key for this account -> auto-try Spotify Connect!
-                refreshDevicesSync()
-                val targetId = _state.value.activeConnectDeviceId
+                // Pump Dealer WebSocket briefly (up to 1.8s) to ensure Spotify Connect devices are discovered
+                repeat(6) {
+                    refreshDevicesSync()
+                    if (_state.value.connectDevices.isNotEmpty()) return@repeat
+                    delay(300)
+                }
+                val targetId = _state.value.connectDevices.firstOrNull { it.kind == "phone" }?.id
+                    ?: _state.value.activeConnectDeviceId
                 if (!targetId.isNullOrBlank()) {
                     val ok = startSpotifyConnectTrack(targetId, track)
                     if (ok) return@launch
@@ -532,7 +553,7 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
                         isLoadingTrack = false,
                         isPlaying = false,
                         keyRefusedTrack = track,
-                        playbackNotice = "Spotify restricts direct playback for this account. Tap 'Play via Spotify app' or pick a Connect device."
+                        playbackNotice = "Spotify restricts direct playback for this account. Open Spotify once in the background for automatic Connect playback, or tap 'Play via Spotify app'."
                     )
                 }
             } else {
@@ -599,6 +620,13 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
             return true
         }
         return false
+    }
+
+    fun playOnConnectDevice(deviceId: String, track: TrackItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.update { it.copy(activeConnectDeviceId = deviceId) }
+            startSpotifyConnectTrack(deviceId, track)
+        }
     }
 
     fun playViaSpotifyAppFallback(context: Context, track: TrackItem) {
