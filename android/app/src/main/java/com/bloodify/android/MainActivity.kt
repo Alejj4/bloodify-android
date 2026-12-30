@@ -30,6 +30,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -38,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -103,6 +105,22 @@ private fun BloodifyRoot(vm: BloodifyViewModel) {
         permLauncher.launch(arrayOf(audioPerm))
     }
 
+    val visPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) vm.ensureVisualizerTapActive()
+    }
+
+    LaunchedEffect(state.showVisualizer) {
+        if (state.showVisualizer) {
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                vm.ensureVisualizerTapActive()
+            } else {
+                visPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
     BackHandler(enabled = state.showVisualizer || state.showNowPlaying || state.openDetail != null) {
         when {
             state.showVisualizer -> vm.setShowVisualizer(false)
@@ -116,6 +134,18 @@ private fun BloodifyRoot(vm: BloodifyViewModel) {
             .fillMaxSize()
             .background(BloodifyColors.Back)
     ) {
+        // Headless 1dp attached WebView hosting Spotify's Widevine Web Playback SDK engine
+        AndroidView(
+            factory = { context ->
+                vm.webPlayerEngine.getOrCreateWebView(context).also { wv ->
+                    (wv.parent as? android.view.ViewGroup)?.removeView(wv)
+                }
+            },
+            modifier = Modifier
+                .size(1.dp)
+                .alpha(0.01f)
+        )
+
         // Main Scaffold (Tabs + Floating Mini-Player + Bottom Nav)
         Column(
             modifier = Modifier

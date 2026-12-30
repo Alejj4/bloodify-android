@@ -13,8 +13,8 @@ android {
         applicationId = "com.bloodify.android"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.2.4-android1"
+        versionCode = 3
+        versionName = "0.2.4-android3"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

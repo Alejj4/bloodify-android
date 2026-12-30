@@ -4,7 +4,7 @@ import android.net.Uri
 
 enum class RepeatMode { OFF, ALL, ONE }
 
-enum class PlaybackBackend { NONE, LOCAL, DIRECT_SPOTIFY, SPOTIFY_CONNECT }
+enum class PlaybackBackend { NONE, LOCAL, DIRECT_SPOTIFY, WEB_PLAYBACK_SDK, SPOTIFY_CONNECT }
 
 data class TrackItem(
     val uri: String,

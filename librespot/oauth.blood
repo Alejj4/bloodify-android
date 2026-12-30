@@ -6,6 +6,7 @@ pub linear struct BrowserLogin {
     priv listener: std.os.Fd
     priv poll: std.sys.Poller
     priv port: u16
+    priv path: str
     priv state: str
     priv verifier: std.Redacted<str>
     priv client: str
@@ -15,16 +16,23 @@ pub linear struct BrowserLogin {
 /// Takes the port the browser will return to, before anyone sees a page.
 pub fn BrowserLogin.begin() -> BrowserLogin needs { std.sys.Net, std.sys.Poll, std.sys.Random, Journal } fails { Error } {
     // Only "streaming" is asked for. The page is always shown, so nobody signs in by accident.
-    begin_login(CLIENT_ID, [8898, 5588, 8899], "streaming", true)?
+    begin_login(CLIENT_ID, [8898, 5588, 8899], "/login", "streaming", true)?
 }
 
 /// The same for the person's own Spotify app, whose Client ID they give; end it with `Session.take_app`.
 pub fn BrowserLogin.for_app(client: str) -> BrowserLogin needs { std.sys.Net, std.sys.Poll, std.sys.Random, Journal } fails { Error } {
-    if !is_client_id(client) { fail .Refused { why: "a Client ID is 32 digits and letters from a to f" } }
-    begin_login(client, [APP_PORT], APP_SCOPES, false)?
+    BrowserLogin.for_app_at(client, APP_PORT, "/login")?
 }
 
-priv fn begin_login(client: str, ports: Vec<u16>, scopes: str, ask_always: bool) -> BrowserLogin needs { std.sys.Net, std.sys.Poll, std.sys.Random, Journal } fails { Error } {
+/// Same as `for_app`, allowing an explicit loopback port and callback path (e.g. 8888, "/callback").
+pub fn BrowserLogin.for_app_at(client: str, port: u16, path: str) -> BrowserLogin needs { std.sys.Net, std.sys.Poll, std.sys.Random, Journal } fails { Error } {
+    if !is_client_id(client) { fail .Refused { why: "a Client ID is 32 digits and letters from a to f" } }
+    let clean_path = if path.starts_with("/") { path.clone() } else { "/$path" }
+    let p = if port == 0 { APP_PORT } else { port }
+    begin_login(client, [p], clean_path, APP_SCOPES, false)?
+}
+
+priv fn begin_login(client: str, ports: Vec<u16>, path: str, scopes: str, ask_always: bool) -> BrowserLogin needs { std.sys.Net, std.sys.Poll, std.sys.Random, Journal } fails { Error } {
     let verifier = std.enc.base64_str(random(48)?, .UrlNoPad)
     let state = std.enc.base64_str(random(18)?, .UrlNoPad)
     let challenge = std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad)
@@ -48,8 +56,10 @@ priv fn begin_login(client: str, ports: Vec<u16>, scopes: str, ask_always: bool)
             Journal.note("waiting for the browser on port $port")
             let wants = ""
             std.enc.push_percent(mut wants, scopes, .Component)
-            let url = "https://accounts.spotify.com/authorize?client_id=$client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A$port%2Flogin&code_challenge_method=S256&code_challenge=$challenge&state=$state&scope=$wants${if ask_always { "&show_dialog=true" } else { "" }}"
-            return BrowserLogin { listener, poll, port, state, verifier: std.Redacted.new(move verifier), client: client.clone(), url }
+            let redir = ""
+            std.enc.push_percent(mut redir, "http://127.0.0.1:$port$path", .Component)
+            let url = "https://accounts.spotify.com/authorize?client_id=$client&response_type=code&redirect_uri=$redir&code_challenge_method=S256&code_challenge=$challenge&state=$state&scope=$wants${if ask_always { "&show_dialog=true" } else { "" }}"
+            return BrowserLogin { listener, poll, port, path: path.clone(), state, verifier: std.Redacted.new(move verifier), client: client.clone(), url }
         }
     }
     fail .System { doing: "waiting for the browser", why: "port ${std.text.join(["$p" for p in ports], ", ")} is in use ($why)" }
@@ -73,7 +83,9 @@ priv struct Passes { priv access: str, priv refresh: str, priv lasts: u64 }
 
 priv fn finish_login(move b: BrowserLogin, minutes: u64) -> Passes needs { std.sys.Net, std.sys.Poll, std.sys.Clock, Web, Journal } fails { Error } {
     let code: Result<str, Error> = try await_code(mut b, std.sys.Clock.now() + minutes * 60 * SECOND)
-    let form = "client_id=${b.client}&grant_type=authorization_code&redirect_uri=http%3A%2F%2F127.0.0.1%3A${b.port}%2Flogin&code_verifier=${b.verifier.expose()}&code="
+    let redir = ""
+    std.enc.push_percent(mut redir, "http://127.0.0.1:${b.port}${b.path}", .Component)
+    let form = "client_id=${b.client}&grant_type=authorization_code&redirect_uri=$redir&code_verifier=${b.verifier.expose()}&code="
     b.cancel()
     std.enc.push_percent(mut form, code?, .Component)
     token_request(form, "changing the browser's code for a token")?
@@ -82,10 +94,11 @@ priv fn finish_login(move b: BrowserLogin, minutes: u64) -> Passes needs { std.s
 /// What a request to our page says.
 priv enum Return { Code(str), Declined(str), Other }
 
-priv fn read_return(line: str, state: str) -> Return {
+priv fn read_return(line: str, state: str, path: str) -> Return {
     let bits = line.split(" ")
-    if bits.len() < 2 || !bits[1].starts_with("/login?") { return .Other }
-    let query = bits[1][7..].clone()
+    let prefix = "$path?"
+    if bits.len() < 2 || !bits[1].starts_with(prefix) { return .Other }
+    let query = bits[1][prefix.len()..].clone()
     let code = ""
     let error = ""
     let same = false
@@ -113,11 +126,11 @@ priv fn await_code(mut b: BrowserLogin, until: u64) -> str needs { std.sys.Net, 
         let line = try {
             if std.sys.Poll.wait(mut b.poll, mut events, .Some(until - now))? == 0 { continue }
             let c = std.sys.Net.accept(b.listener)?
-            let line = answer_browser(c, b.state)
+            let line = answer_browser(c, b.state, b.path)
             std.sys.Net.close_quiet(move c)
             line
         } catch { e => fail net_error(doing, e) }
-        match read_return(line, b.state) {
+        match read_return(line, b.state, b.path) {
             .Code(code) => {
                 Journal.note("the browser came back with a code")
                 return code
@@ -134,7 +147,7 @@ priv fn await_code(mut b: BrowserLogin, until: u64) -> str needs { std.sys.Net, 
 
 /// Reads the first line of a request and answers it. A browser may open a line and say nothing on it, so nobody
 /// gets more than a second. What was read counts also when the answer does not get through.
-priv fn answer_browser(c: std.os.Fd, state: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, Journal } {
+priv fn answer_browser(c: std.os.Fd, state: str, path: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, Journal } {
     let got: std.bytes.Bytes = std.bytes.Bytes.new()
     try {
         hear_browser(c, mut got)?
@@ -142,7 +155,7 @@ priv fn answer_browser(c: std.os.Fd, state: str) -> str needs { std.sys.Net, std
     let end = std.bytes.find_byte(got, 0, got.len(), '\n')
     if end == got.len() { return "" }
     let line = std.text.from_utf8_lossy(got.view_range(0, end))
-    let (status, title, body) = match read_return(line, state) {
+    let (status, title, body) = match read_return(line, state, path) {
         .Code(_) => ("200 OK", "Spotify agreed", "You can close this tab and go back to the player."),
         .Declined(_) => ("200 OK", "Not signed in", "You can close this tab. Start again when you like."),
         .Other => ("404 Not Found", "Nothing here", "This page only waits for Spotify's sign-in."),

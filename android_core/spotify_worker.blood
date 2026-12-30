@@ -164,6 +164,15 @@ priv struct SimpleResp {
     pub error_kind: str = ""
 }
 
+@derive(std.Json)
+priv struct TokenResp {
+    pub ok: bool = true
+    pub token: str = ""
+    pub client_id: str = ""
+    pub error: str = ""
+    pub error_kind: str = ""
+}
+
 priv fn best_cover(covers: [librespot.Cover]) -> str {
     if covers.is_empty() { return "" }
     let best = covers[covers.len() - 1].url.clone()
@@ -203,6 +212,7 @@ priv fn error_kind_of(e: librespot.Error) -> str {
         .KeyRefused => "key_refused"
         .SignedOut => "signed_out"
         .NeedsPremium => "needs_premium"
+        .NoApp => "no_app"
         .NotAvailable { .. } => "not_available"
         .Network { .. } => "network"
         .Busy { .. } => "busy"
@@ -724,6 +734,66 @@ priv fn handle_spot_rpc(
             let resp = match try s.tell_device(req.device_id, cmd) {
                 .Ok(_) => SimpleResp { ok: true }
                 .Err(e) => SimpleResp { ok: false, error: e.message(), error_kind: error_kind_of(e) }
+            }
+            put_session(mut sess, move s)
+            std.json.encode(resp)
+        }
+        "app_status" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(TokenResp { ok: false, error: "not signed in", error_kind: "signed_out" })
+            }
+            let cid = s.app() ?? ""
+            put_session(mut sess, move s)
+            std.json.encode(TokenResp { ok: true, client_id: cid })
+        }
+        "app_login_begin" => {
+            cancel_login(mut login)
+            let port: u16 = if req.val > 0 && req.val < 65_536 { req.val.to_u16() } else { 8989 }
+            let path = if req.uri.is_empty() { "/login" } else { req.uri.clone() }
+            match try librespot.BrowserLogin.for_app_at(req.query.trim(), port, path) {
+                .Ok(b) => {
+                    let url = b.url.clone()
+                    put_login(mut login, move b)
+                    std.json.encode(AuthResp { ok: true, url })
+                }
+                .Err(e) => std.json.encode(AuthResp { ok: false, error: e.message(), error_kind: error_kind_of(e) })
+            }
+        }
+        "app_login_wait" => {
+            let .Some(b) = std.mem.replace(mut login, .None) else {
+                return std.json.encode(TokenResp { ok: false, error: "no app sign-in in progress" })
+            }
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                b.cancel()
+                return std.json.encode(TokenResp { ok: false, error: "not signed in", error_kind: "signed_out" })
+            }
+            let resp = match try s.take_app(move b) {
+                .Ok(_) => TokenResp { ok: true, client_id: s.app() ?? "" }
+                .Err(e) => TokenResp { ok: false, error: e.message(), error_kind: error_kind_of(e) }
+            }
+            put_session(mut sess, move s)
+            std.json.encode(resp)
+        }
+        "app_disconnect" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(SimpleResp { ok: false, error: "not signed in", error_kind: "signed_out" })
+            }
+            let resp = match try s.drop_app() {
+                .Ok(_) => SimpleResp { ok: true }
+                .Err(e) => SimpleResp { ok: false, error: e.message(), error_kind: error_kind_of(e) }
+            }
+            put_session(mut sess, move s)
+            std.json.encode(resp)
+        }
+        "access_token" => {
+            let .Some(s) = std.mem.replace(mut sess, .None) else {
+                return std.json.encode(TokenResp { ok: false, error: "not signed in", error_kind: "signed_out" })
+            }
+            let force = req.val != 0
+            let cid = s.app() ?? ""
+            let resp = match try s.web_sdk_token(force) {
+                .Ok(t) => TokenResp { ok: true, token: t, client_id: cid }
+                .Err(e) => TokenResp { ok: false, client_id: cid, error: e.message(), error_kind: error_kind_of(e) }
             }
             put_session(mut sess, move s)
             std.json.encode(resp)

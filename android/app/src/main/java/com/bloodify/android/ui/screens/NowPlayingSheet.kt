@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -183,6 +184,7 @@ fun NowPlayingSheet(
                         text = when (state.backend) {
                             PlaybackBackend.LOCAL -> "ON THIS PHONE • BLOOD EQ"
                             PlaybackBackend.DIRECT_SPOTIFY -> "SPOTIFY 320 KBPS • BLOOD VORBIS"
+                            PlaybackBackend.WEB_PLAYBACK_SDK -> "SPOTIFY • BLOODIFY ENGINE"
                             PlaybackBackend.SPOTIFY_CONNECT -> "SPOTIFY CONNECT"
                             PlaybackBackend.NONE -> "BLOODIFY"
                         },
@@ -340,6 +342,19 @@ fun NowPlayingSheet(
                         color = BloodifyColors.Text
                     )
                     if (refused != null) {
+                        if (state.connectedAppClientId.isNullOrBlank()) {
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    vm.selectTab(NavTab.SETTINGS)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = BloodifyColors.Blood),
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)
+                            ) {
+                                Text("Enable Standalone Engine (No Spotify App)", fontFamily = Geist, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, color = Color.White)
+                            }
+                        }
                         if (state.connectDevices.isNotEmpty()) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 state.connectDevices.take(2).forEach { dev ->
@@ -355,13 +370,12 @@ fun NowPlayingSheet(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
+                            OutlinedButton(
                                 onClick = { vm.playViaSpotifyAppFallback(ctx, refused) },
-                                colors = ButtonDefaults.buttonColors(containerColor = BloodifyColors.Blood),
                                 shape = RoundedCornerShape(999.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
-                                Text("Play via Spotify app", fontFamily = Geist, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, color = Color.White)
+                                Text("Play via Spotify app", fontFamily = Geist, fontSize = 12.sp, color = BloodifyColors.Text)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -371,7 +385,7 @@ fun NowPlayingSheet(
                                 shape = RoundedCornerShape(999.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
-                                Text("Local files", fontFamily = Geist, fontSize = 12.5.sp, color = BloodifyColors.Text)
+                                Text("Local files", fontFamily = Geist, fontSize = 12.sp, color = BloodifyColors.Text)
                             }
                         }
                     }
@@ -494,7 +508,7 @@ fun NowPlayingSheet(
             ) {
                 ActionPill("Visualizer", Icons.Rounded.AutoAwesome, false) { vm.setShowVisualizer(true) }
                 ActionPill("Lyrics", Icons.Rounded.Lyrics, subView == 1) { subView = if (subView == 1) 0 else 1 }
-                ActionPill("Queue", Icons.Rounded.QueueMusic, subView == 2) { subView = if (subView == 2) 0 else 2 }
+                ActionPill("Queue", Icons.AutoMirrored.Rounded.QueueMusic, subView == 2) { subView = if (subView == 2) 0 else 2 }
                 ActionPill("EQ", Icons.Rounded.GraphicEq, state.eq.enabled) {
                     onDismiss()
                     vm.selectTab(NavTab.EQUALIZER)

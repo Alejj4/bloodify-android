@@ -10,7 +10,7 @@ priv struct AppGrant { priv client: str, priv refresh: std.Redacted<str> }
 pub const APP_RETURN: str = "http://127.0.0.1:8989/login"
 priv const APP_PORT: u16 = 8989
 
-priv const APP_SCOPES: str = "playlist-modify-private playlist-modify-public playlist-read-collaborative playlist-read-private user-follow-modify user-follow-read user-library-modify user-library-read user-modify-playback-state user-read-playback-position user-read-playback-state user-read-private user-read-recently-played user-top-read"
+priv const APP_SCOPES: str = "streaming user-read-email playlist-modify-private playlist-modify-public playlist-read-collaborative playlist-read-private user-follow-modify user-follow-read user-library-modify user-library-read user-modify-playback-state user-read-playback-position user-read-playback-state user-read-private user-read-recently-played user-top-read"
 
 /// Whether `id` looks like the Client ID of a Spotify app: 32 hexadecimal digits.
 pub fn is_client_id(id: str) -> bool {
@@ -55,6 +55,12 @@ pub fn Session.drop_app(mut s: Session) needs { Vault } fails { Error } {
     s.app = .None
     s.app_token = .None
     session_keep(s)?
+}
+
+/// Official Spotify Web API / Web Playback SDK bearer token from the user's connected Spotify app.
+pub fn Session.web_sdk_token(mut s: Session, force_refresh: bool = false) -> str needs { World } fails { Error } {
+    if force_refresh { s.app_token = .None }
+    app_token(mut s)?
 }
 
 priv fn app_token(mut s: Session) -> str needs { World } fails { Error } {

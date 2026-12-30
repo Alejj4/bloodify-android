@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -549,7 +550,7 @@ fun ListDetailScreen(state: BloodifyUiState, vm: BloodifyViewModel) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { vm.closeDetail() }) {
-                    Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
                 }
                 Text("Back", fontFamily = Geist, fontSize = 14.sp, color = BloodifyColors.Dim, modifier = Modifier.clickable { vm.closeDetail() })
             }
@@ -710,6 +711,11 @@ fun SettingsScreen(
                 if (state.signedInUser != null) vm.signOut() else vm.signInWithSpotify(ctx)
             }
         }
+        if (state.signedInUser != null) {
+            item {
+                StandaloneEngineCard(state = state, vm = vm)
+            }
+        }
         item {
             SettingCard(
                 title = "On This Phone",
@@ -801,6 +807,160 @@ private fun SettingCard(
                 .padding(horizontal = 14.dp, vertical = 8.dp)
         ) {
             Text(buttonLabel, fontFamily = Geist, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Color.White)
+        }
+    }
+}
+
+@Composable
+private fun StandaloneEngineCard(
+    state: BloodifyUiState,
+    vm: BloodifyViewModel
+) {
+    val ctx = LocalContext.current
+    var clientIdInput by remember { mutableStateOf("") }
+    var useAltRedirect by remember { mutableStateOf(false) } // false=8989/login, true=8888/callback
+    val redirPort = if (useAltRedirect) 8888 else 8989
+    val redirPath = if (useAltRedirect) "/callback" else "/login"
+    val redirDisplay = "http://127.0.0.1:$redirPort$redirPath"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(BloodifyColors.Raised)
+            .border(
+                1.dp,
+                if (state.webEngineReady) BloodifyColors.Blood.copy(alpha = 0.6f) else BloodifyColors.Border,
+                RoundedCornerShape(14.dp)
+            )
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "Standalone Audio Engine",
+                    fontFamily = Geist,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.5.sp,
+                    color = Color.White
+                )
+                Text(
+                    "Play Spotify Premium inside Bloodify (Widevine DRM) without opening the Spotify app.",
+                    fontFamily = Geist,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = BloodifyColors.Dim
+                )
+            }
+        }
+
+        val connectedCid = state.connectedAppClientId
+        if (!connectedCid.isNullOrBlank()) {
+            val masked = if (connectedCid.length >= 12) {
+                "${connectedCid.take(8)}••••${connectedCid.takeLast(4)}"
+            } else connectedCid
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (state.webEngineReady) Color(0xFF22C55E) else BloodifyColors.Bright)
+                )
+                Text(
+                    text = "${state.webEngineStatus ?: "Connected"} • App $masked",
+                    fontFamily = Geist,
+                    fontSize = 12.5.sp,
+                    color = BloodifyColors.Text
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { vm.restartWebEngine() },
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Text("Reconnect", fontFamily = Geist, fontSize = 12.5.sp, color = Color.White)
+                }
+                OutlinedButton(
+                    onClick = { vm.disconnectSpotifyApp() },
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Text("Disconnect", fontFamily = Geist, fontSize = 12.5.sp, color = BloodifyColors.Dim)
+                }
+            }
+        } else {
+            OutlinedTextField(
+                value = clientIdInput,
+                onValueChange = { clientIdInput = it.filter { ch -> !ch.isWhitespace() }.take(32) },
+                placeholder = { Text("Spotify Developer Client ID (32 hex chars)", fontFamily = Geist, fontSize = 13.sp, color = BloodifyColors.Faint) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = BloodifyColors.Blood,
+                    unfocusedBorderColor = BloodifyColors.Border,
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    cursorColor = BloodifyColors.Bright
+                )
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !useAltRedirect,
+                    onClick = { useAltRedirect = false },
+                    label = { Text(":8989/login", fontFamily = Geist, fontSize = 11.5.sp) }
+                )
+                FilterChip(
+                    selected = useAltRedirect,
+                    onClick = { useAltRedirect = true },
+                    label = { Text(":8888/callback", fontFamily = Geist, fontSize = 11.5.sp) }
+                )
+            }
+            Text(
+                "In developer.spotify.com -> your app -> enable Web API + Web Playback SDK and add Redirect URI: $redirDisplay",
+                fontFamily = Geist,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = BloodifyColors.Faint
+            )
+            if (!state.appAuthError.isNullOrBlank()) {
+                Text(
+                    state.appAuthError,
+                    fontFamily = Geist,
+                    fontSize = 12.sp,
+                    color = BloodifyColors.Bright
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = { vm.connectSpotifyApp(ctx, clientIdInput, redirPort, redirPath) },
+                    enabled = !state.connectingApp && clientIdInput.length == 32,
+                    colors = ButtonDefaults.buttonColors(containerColor = BloodifyColors.Blood),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    if (state.connectingApp) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Waiting for browser…", fontFamily = Geist, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Color.White)
+                    } else {
+                        Text("Connect Standalone Engine", fontFamily = Geist, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Color.White)
+                    }
+                }
+                if (state.connectingApp) {
+                    TextButton(onClick = { vm.cancelAppConnect() }) {
+                        Text("Cancel", fontFamily = Geist, fontSize = 12.5.sp, color = BloodifyColors.Dim)
+                    }
+                }
+            }
         }
     }
 }

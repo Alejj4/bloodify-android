@@ -79,6 +79,12 @@ priv fn new_client_token(device: str, under_way: u64 = 0) -> (str, u64) needs { 
     fail .Garbled { doing, why: "it set puzzle after puzzle" }
 }
 
+/// Current Spotify bearer access token for this session (refreshed automatically via login5).
+pub fn Session.bearer_token(mut s: Session, force_refresh: bool = false) -> str needs { World } fails { Error } {
+    if force_refresh { forget_tokens(mut s) }
+    access_token(mut s)?
+}
+
 priv fn access_token(mut s: Session) -> str needs { World } fails { Error } {
     let doing = "fetching an access token"
     if token_text(s.access_token, std.sys.Clock.now()) is .Some(t) { return t }

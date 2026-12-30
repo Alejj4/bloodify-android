@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
+import android.util.Log
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -24,6 +25,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -73,9 +78,14 @@ data class BloodifyUiState(
     val playbackNotice: String? = null,
     val keyRefusedTrack: TrackItem? = null,
 
-    // Spotify Connect devices
+    // Spotify Connect devices & Standalone Web Playback SDK engine
     val connectDevices: List<ConnectDevice> = emptyList(),
     val activeConnectDeviceId: String? = null,
+    val connectedAppClientId: String? = null,
+    val connectingApp: Boolean = false,
+    val appAuthError: String? = null,
+    val webEngineReady: Boolean = false,
+    val webEngineStatus: String? = null,
 
     // Lyrics
     val lyrics: LyricsData = LyricsData(),
@@ -119,12 +129,57 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
         }
     )
     private val visTap = AudioVisualizerTap()
+    private val httpClient = OkHttpClient()
+
+    val webPlayerEngine: SpotifyWebPlayerEngine = SpotifyWebPlayerEngine(
+        appContext = appCtx,
+        tokenProvider = { force -> fetchBearerTokenSync(force) },
+        onReady = { devId ->
+            Log.i("BloodifyVM", "Embedded Web Playback SDK ready as device $devId")
+            _state.update { it.copy(webEngineReady = true, webEngineStatus = "Widevine DRM Ready") }
+        },
+        onStateUpdate = { ws ->
+            val st = _state.value
+            if (st.backend == PlaybackBackend.WEB_PLAYBACK_SDK) {
+                webBasePosMs = ws.positionMs
+                webStartWallMs = System.currentTimeMillis()
+                val prevPlaying = st.isPlaying
+                _state.update {
+                    it.copy(
+                        isPlaying = ws.isPlaying,
+                        isLoadingTrack = ws.isLoading && !ws.isPlaying,
+                        positionMs = ws.positionMs,
+                        durationMs = if (ws.durationMs > 0L) ws.durationMs else it.durationMs
+                    )
+                }
+                if (prevPlaying != ws.isPlaying) {
+                    st.currentTrack?.let { tr ->
+                        BloodifyPlaybackService.syncNotification(appCtx, tr.name, tr.artist, ws.isPlaying)
+                    }
+                }
+            }
+        },
+        onTrackEnded = { onTrackNaturallyEnded() },
+        onError = { msg ->
+            Log.w("BloodifyVM", "Web Playback SDK error: $msg")
+            _state.update {
+                it.copy(
+                    webEngineReady = false,
+                    webEngineStatus = msg,
+                    playbackNotice = if (it.backend == PlaybackBackend.WEB_PLAYBACK_SDK) "Spotify engine: $msg" else it.playbackNotice
+                )
+            }
+        }
+    )
 
     private var positionTicker: Job? = null
     private var dealerTicker: Job? = null
     private var searchJob: Job? = null
     private var connectStartWallMs: Long = 0L
     private var connectBasePosMs: Long = 0L
+    private var webStartWallMs: Long = 0L
+    private var webBasePosMs: Long = 0L
+    private var webPollTicks: Int = 0
 
     init {
         BloodifyPlaybackService.onToggle = { togglePlayPause() }
@@ -149,7 +204,15 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
         localDecoder.stop()
         spotStreamer.stop()
         visTap.stop()
+        webPlayerEngine.destroy()
         BloodifyNative.audioStop()
+    }
+
+    fun ensureVisualizerTapActive() {
+        val b = _state.value.backend
+        if ((b == PlaybackBackend.WEB_PLAYBACK_SDK || b == PlaybackBackend.SPOTIFY_CONNECT) && _state.value.isPlaying) {
+            visTap.start()
+        }
     }
 
     private fun startPositionTicker() {
@@ -164,6 +227,15 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
                         val frames = BloodifyNative.audioPlayedFrames()
                         val ms = (frames * 1000L) / 44100L
                         _state.update { it.copy(positionMs = ms.coerceAtMost(it.durationMs.coerceAtLeast(ms))) }
+                    }
+                    PlaybackBackend.WEB_PLAYBACK_SDK -> {
+                        val elapsed = (System.currentTimeMillis() - webStartWallMs).coerceAtLeast(0L)
+                        val ms = (webBasePosMs + elapsed).coerceAtMost(st.durationMs.coerceAtLeast(1L))
+                        _state.update { it.copy(positionMs = ms) }
+                        webPollTicks++
+                        if (webPollTicks % 8 == 0) {
+                            webPlayerEngine.pollState()
+                        }
                     }
                     PlaybackBackend.SPOTIFY_CONNECT -> {
                         val elapsed = (System.currentTimeMillis() - connectStartWallMs).coerceAtLeast(0L)
@@ -197,6 +269,7 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
                 _state.update { it.copy(signedInUser = user, loadingHome = true, loadingLibrary = true) }
                 val open = rpcJson(JSONObject().put("op", "open_session"))
                 if (open.optBoolean("ok", false)) {
+                    refreshAppStatusSync()
                     loadHomeAndLibrary()
                 } else {
                     _state.update { it.copy(loadingHome = false, loadingLibrary = false, authError = open.optString("error")) }
@@ -297,6 +370,7 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
             if (waited.optBoolean("ok", false)) {
                 val user = waited.optString("user", "Spotify User")
                 _state.update { it.copy(signingIn = false, signedInUser = user, authError = null, loadingHome = true, loadingLibrary = true) }
+                refreshAppStatusSync()
                 loadHomeAndLibrary()
             } else {
                 _state.update { it.copy(signingIn = false, authError = waited.optString("error", "Sign-in cancelled")) }
@@ -313,11 +387,15 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
 
     fun signOut() {
         stopPlaybackInternal()
+        webPlayerEngine.disconnect()
         viewModelScope.launch(Dispatchers.IO) {
             rpcJson(JSONObject().put("op", "sign_out"))
             _state.update {
                 it.copy(
                     signedInUser = null,
+                    connectedAppClientId = null,
+                    webEngineReady = false,
+                    webEngineStatus = null,
                     recent = emptyList(),
                     madeForYou = emptyList(),
                     newReleases = emptyList(),
@@ -330,6 +408,106 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
                     openDetail = null
                 )
             }
+        }
+    }
+
+    private fun refreshAppStatusSync() {
+        val st = rpcJson(JSONObject().put("op", "app_status"))
+        val cid = st.optString("client_id", "").ifBlank { null }
+        _state.update {
+            it.copy(
+                connectedAppClientId = cid,
+                webEngineStatus = if (cid != null) "Initializing Widevine…" else null
+            )
+        }
+        if (cid != null) {
+            webPlayerEngine.start()
+        }
+    }
+
+    fun connectSpotifyApp(activityContext: Context, clientId: String, port: Int = 8989, path: String = "/login") {
+        val clean = clientId.trim().lowercase()
+        if (clean.length != 32 || !clean.all { it in '0'..'9' || it in 'a'..'f' }) {
+            _state.update { it.copy(appAuthError = "Client ID must be 32 hex characters (0-9, a-f)") }
+            return
+        }
+        if (_state.value.connectingApp) return
+        _state.update { it.copy(connectingApp = true, appAuthError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val begin = rpcJson(
+                JSONObject()
+                    .put("op", "app_login_begin")
+                    .put("query", clean)
+                    .put("val", port)
+                    .put("uri", path)
+            )
+            val url = begin.optString("url", "")
+            if (!begin.optBoolean("ok", false) || url.isBlank()) {
+                _state.update {
+                    it.copy(connectingApp = false, appAuthError = begin.optString("error", "Could not start app sign-in"))
+                }
+                return@launch
+            }
+            withContext(Dispatchers.Main) {
+                try {
+                    val customTabs = CustomTabsIntent.Builder().setShowTitle(true).build()
+                    customTabs.launchUrl(activityContext, Uri.parse(url))
+                } catch (_: Exception) {
+                    val browser = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    activityContext.startActivity(browser)
+                }
+            }
+            val waited = rpcJson(JSONObject().put("op", "app_login_wait"))
+            if (waited.optBoolean("ok", false)) {
+                val cid = waited.optString("client_id", clean)
+                _state.update {
+                    it.copy(
+                        connectingApp = false,
+                        connectedAppClientId = cid,
+                        appAuthError = null,
+                        webEngineReady = false,
+                        webEngineStatus = "Initializing Widevine…"
+                    )
+                }
+                webPlayerEngine.restart()
+            } else {
+                _state.update {
+                    it.copy(connectingApp = false, appAuthError = waited.optString("error", "Authorization cancelled"))
+                }
+            }
+        }
+    }
+
+    fun cancelAppConnect() {
+        viewModelScope.launch(Dispatchers.IO) {
+            rpcJson(JSONObject().put("op", "login_cancel"))
+            _state.update { it.copy(connectingApp = false) }
+        }
+    }
+
+    fun disconnectSpotifyApp() {
+        if (_state.value.backend == PlaybackBackend.WEB_PLAYBACK_SDK) {
+            stopPlaybackInternal()
+            _state.update { it.copy(backend = PlaybackBackend.NONE, isPlaying = false) }
+        }
+        webPlayerEngine.disconnect()
+        viewModelScope.launch(Dispatchers.IO) {
+            rpcJson(JSONObject().put("op", "app_disconnect"))
+            _state.update {
+                it.copy(
+                    connectedAppClientId = null,
+                    webEngineReady = false,
+                    webEngineStatus = null,
+                    appAuthError = null
+                )
+            }
+        }
+    }
+
+    fun restartWebEngine() {
+        if (_state.value.connectedAppClientId != null) {
+            _state.update { it.copy(webEngineReady = false, webEngineStatus = "Reconnecting Widevine…") }
+            webPlayerEngine.restart()
         }
     }
 
@@ -468,6 +646,9 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun stopPlaybackInternal() {
+        if (_state.value.backend == PlaybackBackend.WEB_PLAYBACK_SDK) {
+            webPlayerEngine.pause()
+        }
         localDecoder.stop()
         spotStreamer.stop()
         visTap.stop()
@@ -535,17 +716,31 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
 
             val kind = opened.optString("error_kind", "error")
             if (kind == "key_refused") {
-                // Pump Dealer WebSocket briefly (up to 1.8s) to ensure Spotify Connect devices are discovered
-                repeat(6) {
+                // 1) Primary standalone path: Bloodify's embedded Spotify Web Playback SDK (Widevine DRM)
+                if (!_state.value.connectedAppClientId.isNullOrBlank()) {
+                    if (startEmbeddedWebPlayerTrack(track)) {
+                        return@launch
+                    }
+                }
+
+                // 2) Secondary fallback: external Spotify Connect devices if available
+                repeat(4) {
                     refreshDevicesSync()
                     if (_state.value.connectDevices.isNotEmpty()) return@repeat
                     delay(300)
                 }
-                val targetId = _state.value.connectDevices.firstOrNull { it.kind == "phone" }?.id
-                    ?: _state.value.activeConnectDeviceId
+                val selfWebId = webPlayerEngine.deviceId
+                val targetId = _state.value.connectDevices.firstOrNull { it.id != selfWebId && it.kind == "phone" }?.id
+                    ?: _state.value.connectDevices.firstOrNull { it.id != selfWebId }?.id
                 if (!targetId.isNullOrBlank()) {
                     val ok = startSpotifyConnectTrack(targetId, track)
                     if (ok) return@launch
+                }
+                val notice = if (_state.value.connectedAppClientId.isNullOrBlank()) {
+                    "Spotify blocks direct librespot keys on this account. Connect your Spotify App Client ID once in Settings to play independently inside Bloodify (no Spotify app needed)."
+                } else {
+                    val detailErr = webPlayerEngine.lastError?.let { " ($it)" } ?: ""
+                    "Could not start embedded Spotify engine$detailErr. Check Web Playback SDK is enabled on your Spotify App, or tap 'Play via Spotify app'."
                 }
                 _state.update {
                     it.copy(
@@ -553,7 +748,7 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
                         isLoadingTrack = false,
                         isPlaying = false,
                         keyRefusedTrack = track,
-                        playbackNotice = "Spotify restricts direct playback for this account. Open Spotify once in the background for automatic Connect playback, or tap 'Play via Spotify app'."
+                        playbackNotice = notice
                     )
                 }
             } else {
@@ -566,6 +761,86 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
+        }
+    }
+
+    private fun fetchBearerTokenSync(forceRefresh: Boolean): String? {
+        val res = rpcJson(JSONObject().put("op", "access_token").put("val", if (forceRefresh) 1 else 0))
+        if (!res.optBoolean("ok", false)) return null
+        return res.optString("token", "").ifBlank { null }
+    }
+
+    private suspend fun startEmbeddedWebPlayerTrack(track: TrackItem): Boolean {
+        val webDevId = webPlayerEngine.ensureReady(timeoutMs = 15_000L)
+        if (webDevId.isNullOrBlank()) {
+            Log.w("BloodifyVM", "Embedded Web Playback SDK did not become ready: ${webPlayerEngine.lastError}")
+            return false
+        }
+        webPlayerEngine.notifyTrackStarting(track.uri)
+        webPlayerEngine.setVolume(_state.value.volume)
+
+        // 1) Primary official Spotify Web API play command targeting our embedded Widevine Web SDK device
+        var started = false
+        for (attempt in 0 until 3) {
+            if (playViaWebApiFallback(webDevId, track.uri)) {
+                started = true
+                Log.i("BloodifyVM", "Started ${track.name} on embedded Web SDK device $webDevId via Web API")
+                break
+            }
+            delay(450)
+        }
+
+        // 2) Fallback: Blood librespot Connect command
+        if (!started) {
+            val req = JSONObject()
+                .put("op", "connect_play")
+                .put("device_id", webDevId)
+                .put("uri", track.uri)
+                .put("songs", JSONArray().put(track.uri))
+            val res = rpcJson(req)
+            if (res.optBoolean("ok", false)) {
+                started = true
+                Log.i("BloodifyVM", "Started ${track.name} on embedded Web SDK device $webDevId via librespot Connect")
+            } else {
+                Log.w("BloodifyVM", "connect_play fallback failed: ${res.optString("error")}")
+            }
+        }
+
+        if (!started) return false
+
+        webBasePosMs = 0L
+        webStartWallMs = System.currentTimeMillis()
+        webPollTicks = 0
+        visTap.start()
+        _state.update {
+            it.copy(
+                backend = PlaybackBackend.WEB_PLAYBACK_SDK,
+                isLoadingTrack = false,
+                isPlaying = true,
+                keyRefusedTrack = null,
+                playbackNotice = null
+            )
+        }
+        BloodifyPlaybackService.syncNotification(appCtx, track.name, track.artist, true)
+        return true
+    }
+
+    private fun playViaWebApiFallback(deviceId: String, trackUri: String): Boolean {
+        val tok = fetchBearerTokenSync(false) ?: return false
+        return try {
+            val bodyJson = JSONObject().put("uris", JSONArray().put(trackUri)).toString()
+            val req = Request.Builder()
+                .url("https://api.spotify.com/v1/me/player/play?device_id=$deviceId")
+                .header("Authorization", "Bearer $tok")
+                .put(bodyJson.toRequestBody("application/json".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                Log.i("BloodifyVM", "Web API /me/player/play status=${resp.code}")
+                resp.isSuccessful
+            }
+        } catch (e: Exception) {
+            Log.w("BloodifyVM", "Web API /me/player/play error: ${e.message}")
+            false
         }
     }
 
@@ -664,6 +939,18 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
                 _state.update { it.copy(isPlaying = nextPlaying) }
                 BloodifyPlaybackService.syncNotification(appCtx, track.name, track.artist, nextPlaying)
             }
+            PlaybackBackend.WEB_PLAYBACK_SDK -> {
+                if (nextPlaying) {
+                    webStartWallMs = System.currentTimeMillis()
+                    webPlayerEngine.resume()
+                    visTap.start()
+                } else {
+                    webBasePosMs = st.positionMs
+                    webPlayerEngine.pause()
+                }
+                _state.update { it.copy(isPlaying = nextPlaying) }
+                BloodifyPlaybackService.syncNotification(appCtx, track.name, track.artist, nextPlaying)
+            }
             PlaybackBackend.SPOTIFY_CONNECT -> {
                 val devId = st.activeConnectDeviceId ?: return
                 if (nextPlaying) {
@@ -693,6 +980,11 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
         when (st.backend) {
             PlaybackBackend.LOCAL -> localDecoder.seekTo(ms)
             PlaybackBackend.DIRECT_SPOTIFY -> spotStreamer.seekTo(ms)
+            PlaybackBackend.WEB_PLAYBACK_SDK -> {
+                webBasePosMs = ms
+                webStartWallMs = System.currentTimeMillis()
+                webPlayerEngine.seek(ms)
+            }
             PlaybackBackend.SPOTIFY_CONNECT -> {
                 connectBasePosMs = ms
                 connectStartWallMs = System.currentTimeMillis()
@@ -764,6 +1056,7 @@ class BloodifyViewModel(application: Application) : AndroidViewModel(application
     fun setVolume(vol: Float) {
         val v = vol.coerceIn(0f, 1f)
         BloodifyNative.audioSetVolume(v)
+        webPlayerEngine.setVolume(v)
         _state.update { it.copy(volume = v) }
     }
 

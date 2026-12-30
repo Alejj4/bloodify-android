@@ -102,10 +102,11 @@ jobs:
             ### Install on Android
             1. Download **`${{ steps.pkg.outputs.apk }}`** on your Android phone (Android 9+ ARM64).
             2. Tap the APK to install (allow *Install unknown apps* if prompted).
-            3. Open **Bloodify** — play local music immediately from **On This Phone**, or sign in with Spotify in **Settings** (automatic Spotify Connect fallback included for accounts where Spotify restricts direct audio keys).
+            3. Open **Bloodify** — play local music immediately from **On This Phone**, or sign in with Spotify in **Settings**. On accounts where Spotify restricts direct `librespot` keys (`code 1`), connect your **Spotify Developer Client ID** once under **Settings → Standalone Audio Engine** to stream Spotify Premium directly inside Bloodify via Widevine DRM (no Spotify app required).
 
             ### Included
             - Pure-Blood `vorbis` (320 kbps Ogg Vorbis), `sound/eq` (10-band RBJ EQ + limiter + 12 presets), `visuals` (`Melt`, `Tunnel`, `Light show`, `Blocks`, `Minimal` compiled to GLSL ES 3.00), and `librespot`.
+            - Embedded **Standalone Audio Engine** (Spotify Web Playback SDK + Android hardware Widevine DRM) + external Spotify Connect support.
             - SHA-256 checksum included (`${{ steps.pkg.outputs.apk }}.sha256`).
           files: |
             dist/${{ steps.pkg.outputs.apk }}
