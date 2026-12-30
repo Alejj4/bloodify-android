@@ -29,6 +29,12 @@
 - **On This Phone (Offline)**: scans your phone's local music (`MP3`, `FLAC`, `M4A`, `WAV`, `OGG`, `OPUS`) via `MediaStore` and plays immediately through Blood EQ, AAudio, and all 5 GPU visualizers with zero login required.
 - **Spotify + Spotify Connect fallback**: signs in via Chrome Custom Tabs PKCE (`127.0.0.1:8898`), browses Home, Library, Playlists, Liked Songs, Albums, Artists, Search, and Synced Lyrics, streams 320 kbps Ogg Vorbis natively via Blood `librespot`, and automatically supports **Spotify Connect** handoff on accounts where Spotify restricts direct audio keys (`code 1`).
 
+## Download & Install (APK)
+
+1. Download the latest **`Bloodify-*-android-arm64.apk`** from [**Releases**](https://github.com/Alejj4/bloodify-android/releases/latest).
+2. Open the APK on your Android phone (Android 9+ ARM64, e.g. Samsung Galaxy S24 Ultra) and allow installing unknown apps if prompted.
+3. Launch **Bloodify** — play your local phone music immediately in **On This Phone**, or sign in with Spotify under **Settings**.
+
 ## Building from Source
 
 ### Requirements

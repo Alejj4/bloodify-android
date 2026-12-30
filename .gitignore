@@ -17,6 +17,7 @@ state.json
 library.json
 # Android build artifacts
 android/.gradle/
+android/.kotlin/
 android/local.properties
 android/app/build/
 android/app/.cxx/

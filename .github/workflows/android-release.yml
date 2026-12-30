@@ -1,0 +1,112 @@
+name: Android Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.2.4-android1)'
+        required: false
+        default: 'v0.2.4-android1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-arm64:
+    runs-on: ubuntu-latest
+    env:
+      BLOOD_VER: '0.0.25'
+      NDK_VER: '29.0.14206865'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK, NDK r29, and CMake 3.22.1
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;29.0.14206865
+            cmake;3.22.1
+
+      - name: Install Blood 0.0.25 (linux-x86_64)
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}"
+          archive="blood-${BLOOD_VER}-linux-x86_64.tar.gz"
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+          (cd "${tmp}" && grep "  ${archive}$" SHA256SUMS.txt | sha256sum -c -)
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "${tmp}/${archive}" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+          "$HOME/.local/blood/blood" --version
+
+      - name: Build Blood ARM64 core (libbloodify_core.so)
+        env:
+          ANDROID_NDK_HOME: "${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VER }}"
+          BLOOD_CPU: generic
+        run: |
+          set -euo pipefail
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/cpp
+          blood pkg lock
+          blood build android_core --release --target android-arm64 --emit cdylib \
+            --emit-header android/app/src/main/cpp/bloodify_core.h \
+            -o android/app/src/main/jniLibs/arm64-v8a/libbloodify_core.so
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/libbloodify_core.so
+
+      - name: Build Android Release APK (arm64-v8a)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          ls -lh app/build/outputs/apk/release/
+
+      - name: Package release assets
+        id: pkg
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          VER="${TAG#v}"
+          mkdir -p dist
+          APK_NAME="Bloodify-${VER}-android-arm64.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
+          (cd dist && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
+          ls -lh dist/
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk=${APK_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Bloodify for Android ${{ steps.pkg.outputs.tag }}"
+          body: |
+            Native **Android (ARM64 `arm64-v8a`)** port of [awesamarth/bloodify](https://github.com/awesamarth/bloodify) (`0.2.4`), powered by a real **Blood `0.0.25`** native core (`libbloodify_core.so`), **AAudio**, **OpenGL ES 3.00** GPU visualizers, and **Jetpack Compose**.
+
+            ### Install on Android
+            1. Download **`${{ steps.pkg.outputs.apk }}`** on your Android phone (Android 9+ ARM64).
+            2. Tap the APK to install (allow *Install unknown apps* if prompted).
+            3. Open **Bloodify** — play local music immediately from **On This Phone**, or sign in with Spotify in **Settings** (automatic Spotify Connect fallback included for accounts where Spotify restricts direct audio keys).
+
+            ### Included
+            - Pure-Blood `vorbis` (320 kbps Ogg Vorbis), `sound/eq` (10-band RBJ EQ + limiter + 12 presets), `visuals` (`Melt`, `Tunnel`, `Light show`, `Blocks`, `Minimal` compiled to GLSL ES 3.00), and `librespot`.
+            - SHA-256 checksum included (`${{ steps.pkg.outputs.apk }}.sha256`).
+          files: |
+            dist/${{ steps.pkg.outputs.apk }}
+            dist/${{ steps.pkg.outputs.apk }}.sha256

@@ -36,7 +36,7 @@ $task = if ($Variant -eq "release") { "assembleRelease" } else { "assembleDebug"
 if ($LASTEXITCODE -ne 0) { throw "Gradle build failed with exit code $LASTEXITCODE" }
 
 $apk = if ($Variant -eq "release") {
-    "$root\android\app\build\outputs\apk\release\app-release-unsigned.apk"
+    "$root\android\app\build\outputs\apk\release\app-release.apk"
 } else {
     "$root\android\app\build\outputs\apk\debug\app-debug.apk"
 }
